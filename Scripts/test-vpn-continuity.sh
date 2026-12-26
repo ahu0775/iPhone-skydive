@@ -20,6 +20,7 @@ enum SupportTrace {
     enum Phase { case active }
     var phase = Phase.active
     var running = true, passed = false, interrupted = false, status = ""
+    var keyboardObserved = false
     struct Session {
         struct Device {
             struct ID { var rawValue = "phone-a" }
@@ -94,8 +95,12 @@ enum SupportTrace {
                 let f = Fixture()
                 f.startsProfile = fresh
                 f.selfTapPassed = success
+                f.keyboardObserved = fresh
                 await f.check()
                 precondition(f.passed == success && f.stopped)
+                if success {
+                    precondition(f.status.contains(fresh ? "均检测到屏幕键盘" : "未能确认屏幕键盘"))
+                }
                 precondition(f.followUps == (success ? 1 : 0))
                 precondition(f.lastCheck == (success ? "三项通过" : "本次未通过"))
                 precondition(f.recovery == (success ? .none : .verification))

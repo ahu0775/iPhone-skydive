@@ -101,16 +101,32 @@ import AVKit
                        stdout=subprocess.DEVNULL, check=True,timeout=420 if standalone else 100)
         print("132 simulator: boot completed",flush=True)
         sim("install",device,app,timeout=220 if standalone else 60)
-        sim("launch",device,bundle,timeout=120 if standalone else 60)
         result = Path(sim("get_app_container",device,bundle,"data"))/"Documents/check.txt"
-        for _ in range(120 if standalone else 24):
-            if result.exists():
-                value = result.read_text().strip()
-                if value not in ("supported","unsupported"):
-                    raise AssertionError("caption view, source visibility or lifecycle failed on simulator")
-                print("132 simulator inline call view and cleanup passed. PiP capability:",value)
-                return
-            time.sleep(0.5)
+        # The launch command can wait on SpringBoard long after the app has
+        # opened. Judge the fresh container by its atomic application receipt.
+        assert not result.exists(), "fresh simulator already has a result"
+        print("132 simulator: launching probe and waiting for its UI receipt",flush=True)
+        client = subprocess.Popen(["xcrun","simctl","launch",device,bundle],stdout=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + (360 if standalone else 60)
+            while time.monotonic() < deadline:
+                if result.exists():
+                    value = result.read_text().strip()
+                    if value not in ("supported","unsupported"):
+                        raise AssertionError("caption view, source visibility or lifecycle failed on simulator")
+                    print("132 simulator inline call view and cleanup passed. PiP capability:",value,flush=True)
+                    return
+                if client.poll() not in (None, 0):
+                    raise subprocess.CalledProcessError(client.returncode,client.args)
+                time.sleep(0.5)
+        finally:
+            if client.poll() is None:
+                client.terminate()
+                try:
+                    client.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait(timeout=10)
         if standalone:
             raise AssertionError("no result from probe app")
         print("132 simulator capability unavailable: test app did not report")

@@ -67,7 +67,7 @@ jobs:
   probe:
     if: inputs.confirm_probe && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: xcode-27
-    timeout-minutes: 20
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
