@@ -23,11 +23,11 @@ import AVKit
     private var live = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    func begin(at start: Double, checking: Bool, muted: Bool, actions: Int) {
+    func begin(at startedAt: Double, checking: Bool, muted: Bool, actions: Int) {
         live = true
         self.muted = muted
         self.actions = actions
-        timeline.begin(at:start, checking:checking)
+        timeline.begin(at:startedAt, checking:checking)
         render()
         // Consume the opt-in exactly once, never on a later return to the app.
         let shouldStart = requested
@@ -216,13 +216,26 @@ private struct CaptionCard: View, Equatable {
     }
 }
 
-private struct CaptionAnchor: UIViewRepresentable {
+// Use the visible inline caption itself as AVKit's transition source.
+private struct InlineCaption: UIViewRepresentable {
     let captions: CallCaptions
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        captions.anchor = view
-        return view
+    let text: String
+    func makeUIView(context: Context) -> UILabel {
+        let label = UILabel()
+        label.numberOfLines = 3
+        label.font = .preferredFont(forTextStyle:.body)
+        label.adjustsFontForContentSizeCategory = true
+        label.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        return label
+    }
+    func updateUIView(_ label: UILabel, context: Context) {
+        label.text = text
+        captions.anchor = label
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UILabel, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+        let height = uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height
+        return CGSize(width:width,height:height)
     }
     func updateUIView(_ view: UIView, context: Context) { captions.anchor = view }
 }
@@ -267,8 +280,8 @@ struct CaptionPanel: View {
                     .disabled(captions.phase == .starting)
                 }
             }
-            Text(verbatim:captions.slide.body).font(.body).lineLimit(3)
-                .multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+            InlineCaption(captions:captions,text:captions.slide.body)
+                .frame(maxWidth:.infinity,alignment:.leading)
             if captions.phase == .failed {
                 Text("系统未开启画中画。共享仍在继续，可在这里看字幕。")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -277,6 +290,5 @@ struct CaptionPanel: View {
         .padding(.horizontal,16).padding(.bottom,12)
         .frame(maxWidth:380)
         .background(.thinMaterial,in:RoundedRectangle(cornerRadius:18,style:.continuous))
-        .background(CaptionAnchor(captions:captions))
     }
 }
