@@ -7,7 +7,7 @@ enum PictureResponse: Equatable {
 
     static func parse(_ body: [String: Any]) -> Self {
         switch body["type"] as? String {
-        case "computer.ink":
+        case "computer.ink", "computer.label":
             guard let note = SessionNote.ink(body) else { return .reject }
             return .words(String(note.text.prefix(4000)))
         case "computer.annotations.clear": return .clear

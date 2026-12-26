@@ -83,6 +83,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 }
 
 @MainActor @Observable final class GlideLive {
+    let captions = CallCaptions()
     let speech = SpokenReplies()
     private static let ssl: Void = { RTCInitializeSSL() }()
     static func prepareRTC() { _ = ssl }
@@ -126,6 +127,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private func display(_ next: SessionNote?, arrival: Double? = nil) {
         guard streaming else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        if let next, next.kind == .progress { captions.show(next,at:arrival ?? now) }
         if let next, SupportTrace.enabled {
             var fields = replyTrace.observe(next.text, server:arrival != nil, now:now)
             fields[.queueMs] = arrival.map { SupportTrace.ms(now-$0) } ?? 0
@@ -157,6 +159,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         noteExpiry?.cancel()
         note = next
         if let next {
+            if next.kind != .progress { captions.show(next,at:arrival ?? now) }
             SupportTrace.log(.reply,"提示已交给界面",.info,[.server:arrival != nil ? 1 : 0,.background:leftApp ? 1 : 0],tags:[next.kind])
         }
         if let next, next.needsAlert, arrival != nil {
@@ -284,6 +287,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     }
 
     private func clearNotes() {
+        captions.end()
         recovery = ScreenRecovery()
         lastHelp = nil
         lastServerReplyAt = -Double.infinity
@@ -301,7 +305,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             }
         }
     }
-    private(set) var inputs = 0
+    private(set) var inputs = 0 {
+        didSet { captions.status(muted:micMuted, actions:inputs) }
+    }
     @ObservationIgnored private let activity = SessionActivity()
     private var run: Task<Void,Never>?
     private var pump: Task<Void,Never>?
@@ -326,7 +332,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var origin = 0.0
     private var frameTime = Date.distantPast
     private var lastAction = Date.distantPast
-    private var checking = false
+    private var checking = false {
+        didSet { if checking != oldValue { captions.check(checking) } }
+    }
     private var inputLease = CallInputLease()
     private var generation = UUID()
     private var device: DeviceSession?
@@ -363,6 +371,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         guard streaming, !checking, !actionInFlight, let device, model.session?.id == device.id,
               model.inputReady, displayCapture?.usable == true else { return }
         if initialNavigation {
+            // Give the requested window a bounded chance to start before
+            // leaving the app. Never wait inside the frame pump.
+            guard captions.phase != .starting else { return }
             initialNavigation = false
             let target = requestedApp
             requestedApp = nil
@@ -456,7 +467,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
 
     private weak var usageAccount: GlideAccount?
     private var armed = false
-    private(set) var micMuted = false
+    private(set) var micMuted = false {
+        didSet { captions.status(muted:micMuted, actions:inputs) }
+    }
     private(set) var audioInterrupted = false
     private var otherAudio = false
     var streaming: Bool { connected && armed && !audioInterrupted }
@@ -475,6 +488,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             cancelText()
             initialNavigation = false
             audioInterrupted = true
+            captions.end()
             diagnostics.interruption()
             requireNewFrame()
             audioMonitor?.cancel()
@@ -501,6 +515,8 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             requireNewFrame()
             microphone?.isEnabled = !micMuted
             speech.begin()
+            acceptingNotesSince = ProcessInfo.processInfo.systemUptime
+            captions.begin(at:acceptingNotesSince, checking:checking, muted:micMuted, actions:inputs)
             activity.update(.sharing)
             monitorAudio()
             SupportTrace.log(.audio,"系统允许继续，已恢复音频并等待新画面",.info,[.muted:micMuted ? 1 : 0])
@@ -541,6 +557,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         SupportTrace.log(.session,"开始共享",.info,[.background:leftApp ? 1 : 0,.enabled:speech.enabled ? 1 : 0])
         diagnostics.sharing(true)
         acceptingNotesSince = ProcessInfo.processInfo.systemUptime
+        captions.begin(at:acceptingNotesSince, checking:checking, muted:micMuted, actions:inputs)
         issue = nil
         activity.ensureActive()
         activity.update(.ready)
@@ -1228,6 +1245,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         guard active else { return }
         switch feedback {
         case .ignore: return
+        case .preview(let fragments):
+            if streaming && !checking && arrival >= acceptingNotesSince {
+                captions.preview(fragments,at:arrival)
+            }
         case .label(let progress):
             if !checking, arrival >= acceptingNotesSince { display(progress,arrival:arrival) }
             else { SupportTrace.log(.reply,"未显示进度更新",.info,[.safetyCheck:checking ? 1 : 0,.arrivalOK:arrival >= acceptingNotesSince ? 1 : 0]) }
@@ -1247,10 +1268,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             for (index,cmd) in commands.enumerated() {
                 if let result = receipts[cmd.id] { SupportTrace.log(.reply,"复用回复回执，未重复展示"); replies?.append(result); continue }
                 let began = ProcessInfo.processInfo.systemUptime
+                if allowed { captions.close(cmd.id,at:arrival,clear:cmd.isClear) }
                 let handled = allowed && (cmd.note != nil || cmd.isClear)
                 if handled {
                     if let reply = cmd.note {
                         if reply.kind == .done {
+                            captions.show(reply,at:arrival)
                             SupportTrace.log(.reply,"已静默处理完成提示")
                             // Suppress routine action confirmations; acknowledge silently.
                         } else {
@@ -1389,7 +1412,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             diagnostics.batch()
         default: return
         }
-        let updates = (event["updates"] as? [[String:Any]] ?? []).filter { $0["op"] as? String == "ready" }
+        let rawUpdates = event["updates"] as? [[String:Any]] ?? []
+        if streaming && !checking && arrival >= acceptingNotesSince {
+            captions.preview(rawUpdates.compactMap(CaptionFragment.decode),at:arrival)
+        }
+        let updates = rawUpdates.filter { $0["op"] as? String == "ready" }
         SupportTrace.log(.command,"收到指令批次",.info,[.batchCount:updates.count,.queueMs:SupportTrace.since(arrival)])
         var batchReply: SessionNote?
         func flushReply() {
@@ -1410,20 +1437,23 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 continue
             }
             let kind = body["type"] as? String
-            if kind != "computer.ink" { flushReply() }
+            let isTextReply = kind == "computer.ink" || kind == "computer.label"
+            if !isTextReply { flushReply() }
             let began = ProcessInfo.processInfo.systemUptime
             let launch = QuickLaunch.parse(body)
             let actionKind: GlideReport.Kind
             if launch != nil { actionKind = .launch }
             else { actionKind = GlideCursor.requestsHome(body) ? .home : .init(command:kind) }
             // Text replies never enter the touch or keyboard decoder.
-            if kind == "computer.ink" || kind == "computer.annotations.clear" {
+            if isTextReply || kind == "computer.annotations.clear" {
                 let reply = SessionNote.ink(body)
                 let allowed = streaming && arrival >= acceptingNotesSince
+                if allowed { captions.close(id,at:arrival,clear:kind == "computer.annotations.clear") }
                 let handled = allowed && (reply != nil || kind == "computer.annotations.clear")
                 if handled {
                     if let reply {
                         if reply.kind == .done {
+                            captions.show(reply,at:arrival)
                             SupportTrace.log(.reply,"已静默处理完成提示")
                             // Suppress routine action confirmations; acknowledge silently.
                         } else {

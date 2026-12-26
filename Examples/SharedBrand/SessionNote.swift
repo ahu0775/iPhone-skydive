@@ -47,12 +47,18 @@ struct SessionNote: Codable, Hashable, Sendable {
     }
 
     static func ink(_ body: [String:Any]) -> SessionNote? {
-        guard body["type"] as? String == "computer.ink" else { return nil }
-        let ink = body["ink"] as? [String:Any] ?? body
-        guard let tool = (ink["tool"] ?? body["tool"]) as? String,
-              tool.caseInsensitiveCompare("text1") == .orderedSame
-                  || tool.caseInsensitiveCompare("text") == .orderedSame else { return nil }
-        guard let reply = SessionNote(.reply,(ink["text"] ?? body["text"]) as? String) else { return nil }
+        let text: String?
+        switch body["type"] as? String {
+        case "computer.label":
+            text = body["text"] as? String
+        case "computer.ink":
+            let ink = body["ink"] as? [String:Any] ?? body
+            guard let tool = (ink["tool"] ?? body["tool"]) as? String,
+                  ["text1","text"].contains(tool.lowercased()) else { return nil }
+            text = (ink["text"] ?? body["text"]) as? String
+        default: return nil
+        }
+        guard let reply = SessionNote(.reply,text) else { return nil }
         for (prefix,kind) in [("[done]",Kind.done),("[help]",.help)] where reply.text.lowercased().hasPrefix(prefix) {
             return SessionNote(kind,String(reply.text.dropFirst(prefix.count)))
         }

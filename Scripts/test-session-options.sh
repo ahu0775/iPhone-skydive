@@ -8,6 +8,7 @@ swiftc -swift-version 6 -parse-as-library \
   Examples/CellUseDemo/SessionCheck.swift Tests/SessionOptions/SessionOptionsTests.swift -o "$tmp/check"
 "$tmp/check"
 if [[ $(uname -s) == Darwin ]]; then
+    bash Scripts/test-captions.sh
     bash Scripts/test-audio.sh
     bash Scripts/test-live.sh
 fi

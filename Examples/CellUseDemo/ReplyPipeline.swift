@@ -6,7 +6,30 @@ struct InkCommand: Equatable, Sendable {
     let note: SessionNote?
 }
 
+// Only a label begin can create a draft. Deltas never reach input, history,
+// speech, receipts or notifications. Never accept arbitrary command fields.
+enum CaptionFragment: Equatable, Sendable {
+    case begin(String, String), append(String, String), cancel(String)
+
+    static func decode(_ item: [String:Any]) -> Self? {
+        guard let id = item["command_id"] as? String, !id.isEmpty, id.utf8.count <= 256 else { return nil }
+        switch item["op"] as? String {
+        case "begin":
+            guard item["command_type"] as? String == "computer.label" else { return nil }
+            let initial = (item["preview"] as? [String:Any])?["text"] as? String ?? ""
+            return .begin(id, String(initial.prefix(4096)))
+        case "delta":
+            guard item["field"] == nil || item["field"] as? String == "text",
+                  let text = item["append"] as? String else { return nil }
+            return .append(id, String(text.prefix(4096)))
+        case "cancel", "cancelled": return .cancel(id)
+        default: return nil
+        }
+    }
+}
+
 enum FastFeedback: Equatable, Sendable {
+    case preview([CaptionFragment])
     case label(SessionNote)
     case ignore
     case inkBatch([InkCommand])
@@ -130,14 +153,19 @@ enum ReplyPipeline {
         guard type == "computer.commands",
               let rawUpdates = event["updates"] as? [[String: Any]] else { return nil }
         let ready = rawUpdates.filter { $0["op"] as? String == "ready" }
-        guard !ready.isEmpty else { return nil }
+        if ready.isEmpty {
+            let fragments = rawUpdates.compactMap(CaptionFragment.decode)
+            return fragments.isEmpty ? .ignore : .preview(fragments)
+        }
+        // Keep interleaved begin/ready/delta updates together in command order.
+        guard ready.count == rawUpdates.count else { return nil }
         var commands = [InkCommand]()
         commands.reserveCapacity(ready.count)
         for item in ready {
             guard let id = item["command_id"] as? String, !id.isEmpty,
                   let body = item["command"] as? [String: Any],
                   let kind = body["type"] as? String else { return nil }
-            if kind == "computer.ink" {
+            if kind == "computer.ink" || kind == "computer.label" {
                 commands.append(InkCommand(id: id, isClear: false, note: SessionNote.ink(body)))
             } else if kind == "computer.annotations.clear" {
                 commands.append(InkCommand(id: id, isClear: true, note: nil))
@@ -163,8 +191,7 @@ enum ReplyPipeline {
             guard let id = next["command_id"] as? String, !id.isEmpty,
                   let body = next["command"] as? [String: Any] else { return false }
             if receipts[id] != nil { nextIndex += 1; continue }
-            guard body["type"] as? String == "computer.ink",
-                  let reply = SessionNote.ink(body) else { return false }
+            guard let reply = SessionNote.ink(body) else { return false }
             return reply.kind == .reply
         }
         return false
