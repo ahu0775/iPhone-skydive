@@ -1,0 +1,32 @@
+# Manual check only. Uses the production view and synthetic text in a disposable iOS simulator.
+name: Verify the 131 caption view on a simulator
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_probe:
+        description: "Test only the 131 caption view on a standard public macOS runner."
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: caption-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: inputs.confirm_probe && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Run caption tests and query AVKit on the simulated device
+        env:
+          SKYDIVE_CAPTION_PROBE: '1'
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          bash Scripts/test-captions.sh
