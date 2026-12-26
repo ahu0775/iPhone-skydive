@@ -1,5 +1,7 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 #import "SkydiveAudio.h"
 #import "Waveform.h"
+#import "MicrophoneGain.h"
 #import <AVFoundation/AVFoundation.h>
 #import <stdatomic.h>
 
@@ -15,6 +17,8 @@ enum { Rate = 48000, Capacity = 8192 };
     atomic_bool _recording, _playing, _sharing, _signal;
     atomic_ulong _received, _sent;
     atomic_int _status;
+    atomic_int _gainPercent;
+    float _previousGain;
     Waveform _wave;
     _Atomic(uint64_t) _snapshot;
     int16_t _pcm[Capacity];
@@ -29,12 +33,13 @@ static OSStatus capture(void *context, AudioUnitRenderActionFlags *flags,
     OSStatus rc = AudioUnitRender(d->_unit,flags,time,1,count,&input);
     if (rc != noErr) { atomic_store(&d->_status,rc); return noErr; }
     atomic_fetch_add(&d->_received,count);
-    atomic_store_explicit(&d->_snapshot,waveformAppend(&d->_wave,d->_pcm,count),memory_order_relaxed);
     if (!atomic_load(&d->_signal)) {
         for (UInt32 i = 0; i < count; i++) {
             if (d->_pcm[i] > 3 || d->_pcm[i] < -3) { atomic_store(&d->_signal,true); break; }
         }
     }
+    skyMicApply(d->_pcm,count,atomic_load_explicit(&d->_gainPercent,memory_order_relaxed),&d->_previousGain);
+    atomic_store_explicit(&d->_snapshot,waveformAppend(&d->_wave,d->_pcm,count),memory_order_relaxed);
     if (atomic_load(&d->_sharing) && atomic_load(&d->_recording)) {
         rc = d->_deliver(flags,time,1,count,&input,NULL,nil);
         if (rc == noErr) atomic_fetch_add(&d->_sent,count);
@@ -117,10 +122,13 @@ static OSStatus playback(void *context, AudioUnitRenderActionFlags *flags,
     _deliver = nil;
     _play = nil;
     _wave = (Waveform){0};
+    _previousGain = 0.f;
     atomic_store(&_snapshot,0);
     memset(_pcm,0,sizeof(_pcm));
 }
 - (void)dealloc { [self stopCapture]; }
+- (int32_t)inputGainPercent { return skyMicPercent(atomic_load_explicit(&_gainPercent,memory_order_relaxed)); }
+- (void)setInputGainPercent:(int32_t)value { atomic_store_explicit(&_gainPercent,skyMicPercent(value),memory_order_relaxed); }
 - (uint64_t)waveformSnapshot { return atomic_load_explicit(&_snapshot,memory_order_relaxed); }
 - (NSUInteger)inputFrames { return atomic_load(&_received); }
 - (NSUInteger)deliveredFrames { return atomic_load(&_sent); }

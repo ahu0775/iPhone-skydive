@@ -148,6 +148,7 @@ private final class PictureEvents: NSObject, RTCDataChannelDelegate {
         }
         GlideLive.prepareRTC()
         let io = SkydiveAudio()
+        io.inputGainPercent = Int32(MicInput.load())
         capture = io
         let f = RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
             decoderFactory: RTCDefaultVideoDecoderFactory(), audioDevice: io)

@@ -1,3 +1,4 @@
+// Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 #import <WebRTC/RTCAudioDevice.h>
 
 // The session owner explicitly starts and stops the physical microphone.
@@ -5,6 +6,7 @@
 @interface SkydiveAudio : NSObject <RTCAudioDevice>
 - (BOOL)startCapture;
 - (void)stopCapture;
+@property(nonatomic) int32_t inputGainPercent;
 @property(nonatomic,readonly) uint64_t waveformSnapshot;
 @property(nonatomic,readonly) NSUInteger inputFrames;
 @property(nonatomic,readonly) NSUInteger deliveredFrames;

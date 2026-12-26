@@ -54,13 +54,54 @@ text = replace_once(text, 'ControlCommand::Keyboard(KeyboardIntent::Tap { .. })'
 text = replace_once(text, 'ControlCommand::Keyboard(KeyboardIntent::Tap { usage: 4, modifiers: 0 })',
                     'ControlCommand::Keyboard(KeyboardIntent::Tap { usage: 4, modifiers: 0 }, None)')
 text = replace_once(text, 'ControlCommand::Keyboard(intent) =>', 'ControlCommand::Keyboard(intent, completion) =>')
-text = replace_once(text, 'handle_keyboard_intent_with_sink(intent, cleanup, &mut sink).await',
-    '''if matches!(intent, KeyboardIntent::Tap { usage: 0x19, modifiers: 0x08 }) {
-                paste_chord(indigo_hid).await?;
-            } else if let KeyboardIntent::Tap { usage: key @ 0x04..=0x38, modifiers: 0x02 } = intent {
-                modifier_chord(indigo_hid, 0xe1, u64::from(key)).await?;
-            } else {
-                handle_keyboard_intent_with_sink(intent, cleanup, &mut sink).await?;
+# The phone uses the PNG loop. Neither initial connection nor input repair
+# should make the OS believe an external keyboard has been attached.
+(src / 'phone_keys.rs').write_bytes((Path(__file__).resolve().parents[1] / 'Patches/phone-keys.rs').read_bytes())
+text = replace_once(text, '''    let mut keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
+        universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;''',
+    '    let keyboard_service_id = None; // standalone phone: only discrete Indigo taps')
+text = replace_once(text, '''                let keyboard = hid.create_keyboard_service(&KeyboardServiceConfiguration::default()).await.ok()?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+''', '')
+text = replace_once(text, 'Some((hid, buttons, keyboard, surface))', 'Some((hid, buttons, surface))')
+text = replace_once(text, '(universal_hid, indigo_hid, keyboard_service_id, touch) = new;',
+                         '(universal_hid, indigo_hid, touch) = new;')
+# Keep the separate legacy video transport and its held-key cleanup intact.
+text = replace_once(text, '''    let keyboard_service_id = stage(
+        INPUT_TIMEOUT,''', '''    let keyboard_service_id = Some(stage(
+        INPUT_TIMEOUT,''')
+text = replace_once(text, '''        universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default()),
+    )
+    .await?;''', '''        universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default()),
+    )
+    .await?);''')
+if text.count("keyboard_service_id: u64,") != 6:
+    raise SystemExit("Unexpected keyboard service layout")
+text = text.replace("keyboard_service_id: u64,", "keyboard_service_id: Option<u64>,")
+text = replace_once(text, '''struct HidKeyboardStateSink<'a> {
+    universal_hid: &'a mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
+    keyboard_service_id: Option<u64>,''', '''struct HidKeyboardStateSink<'a> {
+    universal_hid: &'a mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
+    keyboard_service_id: u64,''')
+text = replace_once(text, '''                self.universal_hid
+                    .cancel_keyboard(self.keyboard_service_id, None)
+                    .await''', '''                match self.keyboard_service_id {
+                    Some(id) => self.universal_hid.cancel_keyboard(id, None).await,
+                    None => Ok(()),
+                }''')
+text = replace_once(text, '''            let mut sink = HidKeyboardStateSink {
+                universal_hid,
+                keyboard_service_id,
+            };
+            handle_keyboard_intent_with_sink(intent, cleanup, &mut sink).await''',
+    '''            match keyboard_service_id {
+                Some(id) if !matches!(intent, KeyboardIntent::Tap { usage: 0x19, modifiers: 0x08 }
+                               | KeyboardIntent::Tap { usage: 0x04..=0x38, modifiers: 0x02 }) => {
+                    let mut sink = HidKeyboardStateSink { universal_hid, keyboard_service_id: id };
+                    handle_keyboard_intent_with_sink(intent, cleanup, &mut sink).await?;
+                }
+                _ => phone_key(indigo_hid, intent).await?,
             }
             if let Some(key) = completion { key.released(); }
             Ok(())''')

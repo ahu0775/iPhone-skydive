@@ -60,6 +60,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 Scripts/bootstrap.py
+          if ! command -v rustc >/dev/null; then brew install rust; fi
+          python3 Scripts/test-phone-keyboard.py
           bash Scripts/test-landscape.sh
           bash Scripts/test-direct-route.sh
   probe:

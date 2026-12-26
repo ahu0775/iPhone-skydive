@@ -5,6 +5,20 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/main.swift" <<'SWIFT'
 import Foundation
+let suite = "skydive.audio.tests." + UUID().uuidString
+let prefs = UserDefaults(suiteName:suite)!
+defer { prefs.removePersistentDomain(forName:suite) }
+precondition(MicInput.load(from:prefs) == 100)
+for n in stride(from:50, through:300, by:10) {
+    precondition(MicInput.save(n, to:prefs) == n)
+    precondition(MicInput.load(from:UserDefaults(suiteName:suite)!) == n)
+}
+for n in [-1,0,49,301,Int.max] {
+    prefs.set(n, forKey:MicInput.key)
+    precondition(MicInput.load(from:prefs) == 100)
+}
+precondition(MicInput.save(100, to:prefs) == 100)
+print("Microphone preferences: original sound, all 26 positions, reload and invalid values passed")
 func sample(_ packets:Int, _ seconds:Double, energy:Double = 0) -> MediaCounters {
     var c = MediaCounters()
     c.include(type:"outbound-rtp",values:["kind":"audio" as NSString,"packetsSent":NSNumber(value:packets)])
@@ -98,7 +112,7 @@ precondition(limited.update(MediaCounters(audioPackets:1),now:0.1) == .pending)
 precondition(limited.update(MediaCounters(audioPackets:2),now:0.5) == .flowing)
 print("Audio counters, quiet input, stalled source, no outbound packets, recovery, resume and missing optional stats passed")
 SWIFT
-swiftc -swift-version 6 Examples/CellUseDemo/AudioHealth.swift "$tmp/main.swift" -o "$tmp/test"
+swiftc -swift-version 6 Examples/CellUseDemo/{AudioHealth,MicInput}.swift "$tmp/main.swift" -o "$tmp/test"
 "$tmp/test"
 
 cat > "$tmp/wave.c" <<'C'
@@ -123,3 +137,18 @@ int main(void) {
 C
 cc -std=c11 -IExamples/CellUseDemo "$tmp/wave.c" -o "$tmp/wave"
 "$tmp/wave"
+cc -std=c11 -O2 -Wall -Wextra -Werror -IExamples/CellUseDemo Tests/Audio/MicrophoneGain.c -o "$tmp/gain"
+"$tmp/gain"
+cat > "$tmp/Live.swift" <<'SWIFT'
+import SwiftUI
+@MainActor @Observable final class GlideLive {
+    var micPercent = 100
+    var micMeter: UInt64 = 0
+    var micMuted = false
+    var streaming = false
+    func setMicPercent(_ value: Int) { micPercent = value }
+}
+SWIFT
+xcrun --sdk iphoneos swiftc -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+  -target arm64-apple-ios17.0 -swift-version 6 -typecheck \
+  Examples/CellUseDemo/{AudioHealth,MicInput}.swift "$tmp/Live.swift"

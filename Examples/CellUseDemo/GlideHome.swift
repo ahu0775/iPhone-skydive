@@ -667,6 +667,7 @@ struct GlideHome: View {
                 if live.active {
                     if live.speech.enabled { ReplyVolumeWarning() }
                     sessionControls
+                    MicGainControl(live:live).padding(.horizontal,6)
                 } else {
                     Button {
                         if prioritizeVPNCheck { model.checkVPNReachability() }
@@ -1035,6 +1036,7 @@ private struct SkydiveSettings: View {
                         Label(live.micMuted ? "正在共享屏幕 · 麦克风已静音" : "正在向 OpenAI 共享屏幕和麦克风音频",systemImage:"dot.radiowaves.left.and.right")
                     }
                 }
+                Section { MicGainControl(live:live) }
                 Section {
                     NavigationLink { PhoneReadiness(model:model,live:live,account:account) } label: {
                         settingLabel("一键授权与本机自检",icon:"checklist",color:.teal)
@@ -1411,6 +1413,8 @@ struct PhoneTapCheck: View {
     @State private var sample = ""
     @State private var checkingText = false
     @FocusState private var fieldFocused: Bool
+    @State private var softwareKeyboardVisible = false
+    @State private var keyboardObserved = false
     @State private var running = false
     @State private var passed = false
     @State private var status = ""
@@ -1502,6 +1506,15 @@ struct PhoneTapCheck: View {
             .toolbar { Button("完成") { dismiss() }.disabled(running) }
         }
         .interactiveDismissDisabled(running)
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { note in
+            guard checkingText, fieldFocused, phase == .active,
+                  let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            // A hardware keyboard may show just its shortcut bar.
+            softwareKeyboardVisible = frame.height > 100
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidHideNotification)) { _ in
+            softwareKeyboardVisible = false
+        }
         .onChange(of: phase) { _, next in
             if running && next != .active {
                 interrupted = true
@@ -1536,12 +1549,16 @@ struct PhoneTapCheck: View {
         lastCheck = "轻点、滑动通过"
         status = "正在核对随机输入…"
         sample = ""
+        softwareKeyboardVisible = false
+        keyboardObserved = false
         checkingText = true
         defer { fieldFocused = false; checkingText = false; sample = "" }
         try await Task.sleep(for:.milliseconds(150))
         guard valid() else { throw CancellationError() }
         fieldFocused = true
         try await Task.sleep(for:.milliseconds(550))
+        let visibleOnFocus = softwareKeyboardVisible
+        SupportTrace.log(.touch,"聚焦后观察屏幕键盘",.info,[.state:visibleOnFocus ? 1 : 0])
         let digits = String(Int.random(in:100...999))
         try await PhoneInputDelivery.deliver(.typeText(digits),acknowledgesKeyRelease:true,
             contextIsValid:{ valid() && fieldFocused },
@@ -1553,6 +1570,10 @@ struct PhoneTapCheck: View {
             })
         for _ in 0..<20 where sample != digits { try await Task.sleep(for:.milliseconds(50)) }
         guard valid(), sample == digits else { throw CancellationError() }
+        try await Task.sleep(for:.milliseconds(300))
+        guard valid(), fieldFocused else { throw CancellationError() }
+        keyboardObserved = visibleOnFocus && softwareKeyboardVisible
+        SupportTrace.log(.touch,"输入前后观察屏幕键盘",.info,[.state:keyboardObserved ? 1 : 0])
         SupportTrace.log(.touch,"本机三项练习通过",.info,[.count:3])
     }
 
@@ -1621,7 +1642,8 @@ struct PhoneTapCheck: View {
                     try await checkSwipeAndKeys()
                     passed = true
                     lastCheck = "三项通过"
-                    status = "轻点、滑动和输入均通过。跨应用与语音请在共享后另测。"
+                    status = keyboardObserved ? "轻点、滑动和输入均通过。测试框聚焦和输入后均检测到屏幕键盘。"
+                        : "轻点、滑动和输入均通过。本次未能确认屏幕键盘持续显示。"
                 } catch {
                     status = interrupted ? "已中断，未重放操作。" : lastCheck + "，其余操作未确认，请保持前台重试。"
                 }

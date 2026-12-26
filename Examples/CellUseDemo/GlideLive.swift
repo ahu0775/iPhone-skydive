@@ -475,6 +475,18 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var otherAudio = false
     var streaming: Bool { connected && armed && !audioInterrupted }
 
+    private(set) var micPercent = MicInput.load()
+    func setMicPercent(_ percent: Int) {
+        micPercent = MicInput.save(percent)
+        capture?.inputGainPercent = Int32(micPercent)
+    }
+
+    var micMeter: UInt64 {
+        guard streaming, !micMuted, !speech.speakerMuted, microphone?.isEnabled == true,
+              !AVAudioApplication.shared.isInputMuted else { return 0 }
+        return capture?.waveformSnapshot ?? 0
+    }
+
     func toggleMic() {
         guard streaming else { return }
         micMuted.toggle()
@@ -1010,6 +1022,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         config.sdpSemantics = .unifiedPlan
         _ = Self.ssl
         let io = SkydiveAudio()
+        io.inputGainPercent = Int32(micPercent)
         capture = io
         let factory = RTCPeerConnectionFactory(encoderFactory:RTCDefaultVideoEncoderFactory(),
             decoderFactory:RTCDefaultVideoDecoderFactory(),audioDevice:io)

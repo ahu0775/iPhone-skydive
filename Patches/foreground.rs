@@ -78,39 +78,42 @@ async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut Rs
     Ok(())
 }
 
-// A single universal HID report with both bits can type a literal "v" on iOS.
-// Use distinct Indigo edges and always attempt release, even on a partial write.
-async fn paste_chord(hid: &mut IndigoHidClient<Box<dyn idevice::ReadWrite>>) -> Result<(), PublicFailure> {
-    const COMMAND: u64 = 0xe3;
-    const V: u64 = 0x19;
-    modifier_chord(hid, COMMAND, V).await
-}
+// The PNG phone control path must not register a persistent virtual
+// keyboard. iOS can otherwise hide the owner's on-screen keyboard even
+// when the assistant has never typed. Keep the authenticated input channel.
+#[path = "phone_keys.rs"]
+mod phone_keys;
 
-// iOS can also interpret simultaneous Shift+8 as just 8. Keep modifier
-// edges outside the key edges, and attempt both releases after errors.
-async fn modifier_chord(hid: &mut IndigoHidClient<Box<dyn idevice::ReadWrite>>, modifier: u64, key: u64) -> Result<(), PublicFailure> {
-    async fn edge(hid: &mut IndigoHidClient<Box<dyn idevice::ReadWrite>>, usage: u64, state: ButtonState) -> Result<(), PublicFailure> {
-        tokio::time::timeout(Duration::from_millis(180), hid.send_keyboard(usage, state))
+impl phone_keys::EdgeSink for IndigoHidClient<Box<dyn idevice::ReadWrite>> {
+    type Error = PublicFailure;
+    async fn edge(&mut self, usage: u16, down: bool) -> Result<(), Self::Error> {
+        let state = if down { ButtonState::Down } else { ButtonState::Up };
+        tokio::time::timeout(Duration::from_millis(180), self.send_keyboard(u64::from(usage), state))
             .await.map_err(|_| input_service_connection_failed())?
             .map_err(|error| classify_hid_error(error, "keyboard_input"))
     }
-    let pressed = edge(hid, modifier, ButtonState::Down).await;
-    let typed = if pressed.is_ok() {
-        let down = edge(hid, key, ButtonState::Down).await;
-        if modifier == 0xe1 && down.is_ok() {
-            tokio::time::sleep(Duration::from_millis(12)).await;
-        }
-        let up = edge(hid, key, ButtonState::Up).await;
-        down.and(up)
-    } else { pressed };
-    let released = edge(hid, modifier, ButtonState::Up).await;
-    // Indigo and the ordinary keyboard service have separate delivery queues.
-    // Give iOS a release interval before the next plain key (notably * then 8,
-    // which share a usage). Do not change the Command-V path or replay input.
-    if modifier == 0xe1 && released.is_ok() && typed.is_ok() {
-        tokio::time::sleep(Duration::from_millis(32)).await;
+    async fn wait_ms(&mut self, millis: u64) {
+        tokio::time::sleep(Duration::from_millis(millis)).await;
     }
-    typed.and(released)
+}
+
+async fn phone_key(
+    hid: &mut IndigoHidClient<Box<dyn idevice::ReadWrite>>,
+    intent: KeyboardIntent,
+) -> Result<(), PublicFailure> {
+    match intent {
+        KeyboardIntent::Tap { usage, modifiers } => {
+            let modifier = match modifiers {
+                0 => None,
+                0x02 => Some(0xe1), // Shift (including punctuation and previous field)
+                0x08 => Some(0xe3), // Command (including select all and paste)
+                _ => return Err(invalid_keyboard_transition()),
+            };
+            phone_keys::tap(hid, usage, modifier).await
+        }
+        KeyboardIntent::CancelAll => Ok(()), // no held keys between taps
+        _ => Err(invalid_keyboard_transition()),
+    }
 }
 
 #[cfg(test)]
