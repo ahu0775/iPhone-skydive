@@ -335,6 +335,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var checking = false {
         didSet { if checking != oldValue { captions.check(checking) } }
     }
+    private var serviceReview = ServiceReview()
     private var inputLease = CallInputLease()
     private var generation = UUID()
     private var device: DeviceSession?
@@ -373,7 +374,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if initialNavigation {
             // Give the requested window a bounded chance to start before
             // leaving the app. Never wait inside the frame pump.
-            guard captions.phase != .starting else { return }
+            guard !captions.holdsNavigation else { return }
             initialNavigation = false
             let target = requestedApp
             requestedApp = nil
@@ -516,7 +517,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             microphone?.isEnabled = !micMuted
             speech.begin()
             acceptingNotesSince = ProcessInfo.processInfo.systemUptime
-            captions.begin(at:acceptingNotesSince, checking:checking, muted:micMuted, actions:inputs)
+            beginCaptions()
             activity.update(.sharing)
             monitorAudio()
             SupportTrace.log(.audio,"系统允许继续，已恢复音频并等待新画面",.info,[.muted:micMuted ? 1 : 0])
@@ -557,11 +558,23 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         SupportTrace.log(.session,"开始共享",.info,[.background:leftApp ? 1 : 0,.enabled:speech.enabled ? 1 : 0])
         diagnostics.sharing(true)
         acceptingNotesSince = ProcessInfo.processInfo.systemUptime
-        captions.begin(at:acceptingNotesSince, checking:checking, muted:micMuted, actions:inputs)
+        beginCaptions()
         issue = nil
         activity.ensureActive()
         activity.update(.ready)
         monitorAudio()
+    }
+
+    private func beginCaptions() {
+        captions.onEvent = { stage, value in
+            if stage >= 10 {
+                SupportTrace.log(.reply,"画中画启动未完成",.warning,[.state:stage,.errorCode:value])
+            } else {
+                SupportTrace.log(.reply,"画中画状态变化",.info,[.state:stage,.ready:value])
+            }
+        }
+        captions.begin(at:acceptingNotesSince, checking:checking, muted:micMuted,
+                       actions:inputs, handoff:initialNavigation)
     }
 
     private func recordInput() {
@@ -877,6 +890,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         SupportTrace.log(.command,"本次会话快速启动",.info,[.enabled:opening == .quick ? 1 : 0])
         failedLaunches.removeAll()
         leftApp = false; checking = false; inputs = 0; receipts.removeAll()
+        serviceReview = ServiceReview()
         setScreenGeometry(geometry)
         inputSince = 0
         inputRevision = model.inputRevision
@@ -1134,7 +1148,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 if streaming && leftApp == model.backgrounded && Date() > shareAfter {
                     let reason: ControlIssue?
                     if quietInput { reason = .silent }
-                    else if checking { reason = .safety }
+                    else if checking { reason = serviceReview.awaitingOwner ? .confirmation : .safety }
                     else if !model.inputReady { reason = .touch }
                     else if state == .paused { reason = .screen }
                     else { reason = nil }
@@ -1199,7 +1213,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                             continue
                         }
                     }
-                    if result.duplicate && frameTime > lastAction && !touching {
+                    if result.duplicate && frameTime > lastAction && !touching && !initialNavigation {
                         processed = stamp
                         diagnostics.render(since:started,skipped:true)
                         continue
@@ -1346,6 +1360,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         return fields
     }
 
+    private func presentServiceRequest() {
+        cancelText()
+        initialNavigation = false
+        requireNewFrame()
+        message = "服务需要你核对这一步，通话仍在继续。"
+        guard streaming else { return }
+        display(SessionNote(.help,"请确认 · 服务要求核对本次操作，请先听取具体事项。可说「取消」。"))
+    }
+
     private func receive(_ bytes: Data, _ model: ProbeModel, arrival: Double) async throws {
         failure = .invalidEvent
         guard let event = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { return }
@@ -1366,20 +1389,21 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             let result = SessionCheck.decode(event)
             SupportTrace.log(.command,"服务检查结果",.info,[.command:traceOrdinal,.state:result.decision.rawValue,.kind:result.kind])
             requireNewFrame()
-            switch result.decision {
+            switch serviceReview.finish(result.decision) {
             case .blocked:
                 SupportTrace.log(.command,"服务明确阻止操作",.warning,[.command:traceOrdinal])
                 failure = .safetyBlocked
                 throw GlideError("OpenAI 已阻止此操作。")
             case .owner:
-                failure = .confirmation
-                throw GlideError("此请求需要你确认，操作已停止。")
+                checking = true
+                presentServiceRequest()
             case .unknown, .failed:
                 checking = true
                 message = "等待服务确认，已暂停操作。"
             case .allowed, .completed:
                 if checking && streaming { message = micMuted ? "已静音，屏幕仍在共享" : "请继续说话。" }
                 checking = false
+                if note?.isVoiceQuestion == true { display(nil) }
             }
             return
         case "error":
@@ -1417,6 +1441,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             captions.preview(rawUpdates.compactMap(CaptionFragment.decode),at:arrival)
         }
         let updates = rawUpdates.filter { $0["op"] as? String == "ready" }
+        let hasQuestion = SessionNote.asksInBatch(updates) || updates.contains {
+            guard let body = $0["command"] as? [String:Any] else { return false }
+            return ServiceReview.requestsOwner(body) || ServiceReview.requestsOwner($0)
+        }
         SupportTrace.log(.command,"收到指令批次",.info,[.batchCount:updates.count,.queueMs:SupportTrace.since(arrival)])
         var batchReply: SessionNote?
         func flushReply() {
@@ -1492,14 +1520,24 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             defer {
                 if Task.isCancelled { SupportTrace.log(.command,"指令处理任务被取消",.warning,[.command:serial],tags:[actionKind]) }
             }
-            if kind == "computer.confirm" {
-                SupportTrace.log(.command,"服务要求用户确认，停止自动操作",.warning,[.command:serial])
-                diagnostics.record(actionKind,.ended,since:began)
-                failure = .confirmation
-                throw GlideError("此请求需要你确认，操作已停止。") }
             if kind == "computer.hangup" {
                 diagnostics.record(actionKind,.ended,since:began)
                 stop("语音助手已结束通话。", .hangup); return
+            }
+            if hasQuestion {
+                // Delivery of a prompt is not acceptance. Retain a negative
+                // receipt so retries cannot repeat the action after a reply.
+                if streaming, arrival >= acceptingNotesSince,
+                   ServiceReview.requestsOwner(body) || ServiceReview.requestsOwner(item) {
+                    presentServiceRequest()
+                }
+                SupportTrace.log(.command,"确认请求已暂停本批操作，保留通话",.info,[.command:serial])
+                diagnostics.record(actionKind,.paused,since:began,arrival:arrival)
+                let result: [String:Any] = ["command_id":id,"status":"failed","code":"execution_failed",
+                    "timestamp":Int((ProcessInfo.processInfo.systemUptime-origin)*1e6)]
+                receipts[id] = result
+                replies?.append(result)
+                continue
             }
             var linkPath: GlideReport.LinkPath?
             var pickupMs: Int?
@@ -1658,6 +1696,25 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     shareAfter = lastAction
                     frameTime = .distantPast
                     cursor = GlideCursor(width:cursor.width,height:cursor.height)
+                } else if let key = LiveKey.parse(body) {
+                    issue = checking ? .safetyCheck : .inputUnavailable
+                    guard !checking, !touching, leftApp, model.backgrounded, model.inputReady,
+                          let device, model.session?.id == device.id,
+                          GlideControlState.captureIsFresh(frameTime,now:Date()) else {
+                        throw GlideError("正在等待可用的输入框。")
+                    }
+                    issue = .deliveryFailed
+                    actionInFlight = true
+                    defer { actionInFlight = false }
+                    deliveryStarted = true
+                    SupportTrace.log(.touch,"正在传递键盘操作",.info,[.command:serial])
+                    try await KeyRelease.send {
+                        try await device.command(.keyTap(key.phoneKey, modifiers:key.phoneModifiers))
+                    }
+                    try Task.checkCancellation()
+                    guard transition == current, streaming else { throw GlideError("画面已切换。") }
+                    inputs += 1
+                    lastAction = Date()
                 } else if let action = try cursor.decode(body,onClickRejected:{ reason in
                     SupportTrace.log(.touch,"点击参数未通过本机检查",.warning,[.command:serial],tags:[reason])
                 }) {
@@ -1813,7 +1870,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     switch issue {
                     case .unsupported,
                          .invalidAction where actionKind != .click:
-                        if launch == nil { display(SessionNote(.help,"我无法在这台 iPhone 上执行此操作。")) }
+                        if launch == nil {
+                            let reason = kind == "computer.press" || kind == "computer.hotkey"
+                                ? "这个按键没有执行。可以改点屏幕上的按钮。"
+                                : "这条指令的格式不受支持，可以换一种操作。"
+                            display(SessionNote(.help,reason))
+                        }
                     case .invalidAction, .inputUnavailable, .frameTimeout, .screenChanged, .noVisibleChange,
                          .deliveryFailed where launch == nil:
                         if note?.kind == .progress { display(nil) }

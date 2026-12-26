@@ -15,6 +15,64 @@ enum LiveText {
     }
 }
 
+/// A semantic key goes through the native key-up acknowledgement path. Never
+/// paste the name of a key, nor treat text, a label or a key chord as consent.
+enum LiveKey: Int, CaseIterable {
+    case enter = 1, backspace, tab, previousField, escape, space, left, right, up, down, selectAll
+
+    static func parse(_ command: [String:Any]) -> Self? {
+        guard command["count"] == nil || (command["count"] as? Int) == 1 else { return nil }
+        let modifiers = (command["modifiers"] as? [String])?.map { $0.lowercased() } ?? []
+        guard command["modifiers"] == nil || command["modifiers"] is [String] else { return nil }
+        let raw: String
+        var chord = modifiers
+        switch command["type"] as? String {
+        case "computer.press":
+            guard command["keys"] == nil,
+                  command["key"] == nil || command["key"] is String,
+                  command["character"] == nil || command["character"] is String else { return nil }
+            let key = command["key"] as? String ?? ""
+            let char = command["character"] as? String ?? ""
+            if !key.isEmpty, !char.isEmpty {
+                // Some clients send both Enter and its CR or LF.
+                guard let a = named(key), a == named(char) else { return nil }
+            }
+            raw = key.isEmpty ? char : key
+        case "computer.hotkey":
+            guard command["character"] == nil, command["key"] == nil else { return nil }
+            if let keys = command["keys"] as? [String] {
+                guard command["name"] == nil, (1...2).contains(keys.count), let last = keys.last else { return nil }
+                chord += keys.dropLast().map { $0.lowercased() }
+                raw = last
+            } else {
+                guard command["keys"] == nil, let name = command["name"] as? String else { return nil }
+                raw = name
+            }
+        default: return nil
+        }
+        if chord.isEmpty { return named(raw) }
+        if chord == ["shift"], named(raw) == .tab { return .previousField }
+        if chord.count == 1, ["cmd","command","control","ctrl"].contains(chord[0]),
+           raw.lowercased() == "a" { return .selectAll }
+        return nil
+    }
+
+    private static func named(_ raw: String) -> Self? {
+        switch raw.lowercased() {
+        case "enter","return","numpadenter","numpad_enter","\r","\n","\r\n": .enter
+        case "backspace","back_space","delete","\u{8}","\u{7f}": .backspace
+        case "tab","\t": .tab
+        case "escape","esc","\u{1b}": .escape
+        case "space","spacebar"," ": .space
+        case "left","arrowleft","arrow_left","left_arrow": .left
+        case "right","arrowright","arrow_right","right_arrow": .right
+        case "up","arrowup","arrow_up","up_arrow": .up
+        case "down","arrowdown","arrow_down","down_arrow": .down
+        default: nil
+        }
+    }
+}
+
 struct GlideCursor {
     let width: Int
     let height: Int
@@ -113,7 +171,7 @@ struct GlideCursor {
             guard let n, n.isFinite, n >= 0, n < Double(limit) else { throw invalid }
             return n
         }
-        guard (command["modifiers"] as? [Any] ?? []).isEmpty else {
+        guard command["modifiers"] == nil || (command["modifiers"] as? [Any])?.isEmpty == true else {
             if command["type"] as? String == "computer.click" { onClickRejected(.modifiers) }
             throw invalid
         }
@@ -179,7 +237,11 @@ struct GlideCursor {
             // Spotlight gesture on the Home Screen.
             return .swipe(fromX:0.5,fromY:0.3,toX:0.5,toY:0.77,duration:0.3)
         case "computer.press":
-            guard let value = command["character"] as? String, value.count == 1,
+            guard command["count"] == nil || (command["count"] as? Int) == 1,
+                  command["key"] == nil || command["key"] is String,
+                  command["keys"] == nil, LiveKey.parse(command) == nil,
+                  let value = (command["character"] ?? command["key"]) as? String, value.count == 1,
+                  (command["key"] as? String).map({ $0.isEmpty || $0.lowercased() == value.lowercased() }) ?? true,
                   LiveText.accepts(value) else { throw invalid }
             return .typeText(value)
         case "computer.text":

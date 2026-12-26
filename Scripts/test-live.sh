@@ -145,7 +145,39 @@ print("Three scroll increments, direction, reply isolation, limits and encoding 
 rejected(["type":"computer.click","x":900.0,"y":750.0])
 rejected(["type":"computer.text","text":"hello\n"])
 rejected(["type":"computer.confirm"])
-rejected(["type":"computer.press","key":"return"])
+// The semantic path runs before the text decoder, never via the pasteboard.
+for (value, expected) in [("ENTER",LiveKey.enter),("return",.enter),("NumpadEnter",.enter),
+                          ("Tab",.tab),("Backspace",.backspace),("Delete",.backspace),
+                          ("escape",.escape),("esc",.escape),("space",.space),
+                          ("ArrowLeft",.left),("Right",.right),("Up_Arrow",.up),("Arrow_Down",.down)] {
+    let input = ["type":"computer.press","key":value]
+    precondition(LiveKey.parse(input) == expected && !GlideCursor.permitsCommand(input,outsideApp:false))
+    precondition(GlideCursor.permitsCommand(input,outsideApp:true))
+    precondition(LiveKey.parse(["type":"computer.hotkey","keys":[value]]) == expected)
+    rejected(input)
+}
+precondition(LiveKey.parse(["type":"computer.press","key":"return","character":"\r"]) == .enter)
+precondition(LiveKey.parse(["type":"computer.press","key":"ENTER","character":""]) == .enter)
+precondition(LiveKey.parse(["type":"computer.press","character":"\n"]) == .enter)
+precondition(LiveKey.parse(["type":"computer.press","character":"\t"]) == .tab)
+precondition(LiveKey.parse(["type":"computer.hotkey","keys":["Shift","Tab"]]) == .previousField)
+precondition(LiveKey.parse(["type":"computer.hotkey","keys":["ctrl","a"]]) == .selectAll)
+for input: [String:Any] in [
+    ["type":"computer.press","key":"enter","count":2],
+    ["type":"computer.press","key":"enter","modifiers":"ctrl"],
+    ["type":"computer.press","key":"enter","character":"X"],
+    ["type":"computer.hotkey","keys":["cmd","return"]],
+    ["type":"computer.press","character":"\n","modifiers":["alt"]],
+    ["type":"computer.confirm","key":"enter"],
+    ["type":"computer.label","text":"确认","key":"enter"]
+] {
+    precondition(LiveKey.parse(input) == nil)
+    rejected(input)
+}
+try check(#"{"type":"computer.press","key":"a"}"#,.typeText("a"))
+try check(#"{"type":"computer.text","text":"测试账户"}"#,.typeText("测试账户"))
+precondition(LiveKey.parse(["type":"computer.text","text":"enter"]) == nil)
+print("132 form input, named keys, conflicting fields and unsupported chords passed")
 rejected(["type":"computer.click","button":"right"])
 func state(_ background:Bool, _ input:Bool, _ frame:Bool, device:Bool = true, channel:Bool = true) -> GlideControlState {
     GlideControlState.evaluate(sameDevice:device,channelOpen:channel,background:background,inputReady:input,freshFrame:frame)

@@ -20,7 +20,7 @@ from pymobiledevice3.usbmux import list_devices
 
 DIRECTORY = "/Library/Application Support/SkydiveSetup-v1/"
 REQUEST = DIRECTORY + "request.json"
-BUILD = "131"
+BUILD = "132"
 
 class Halt(Exception):
     pass

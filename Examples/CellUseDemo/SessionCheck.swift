@@ -53,3 +53,27 @@ enum SessionCheck: Int, Sendable {
         s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
+
+/// A service challenge is distinct from the assistant asking a question by
+/// voice. Local feedback can never grant a server-side permission.
+struct ServiceReview {
+    private(set) var awaitingOwner = false
+
+    mutating func finish(_ decision: SessionCheck) -> SessionCheck {
+        switch decision {
+        case .owner: awaitingOwner = true
+        case .allowed: awaitingOwner = false
+        case .completed where awaitingOwner: return .owner
+        default: break
+        }
+        return decision
+    }
+
+    static func requestsOwner(_ command: [String:Any]) -> Bool {
+        let type = command["type"] as? String
+        if type == "computer.confirm" || type == "computer.request_confirmation" { return true }
+        return ["requires_confirmation","requires_user_confirmation"].contains { key in
+            command[key] as? Bool == true || (command[key] as? String)?.lowercased() == "true"
+        }
+    }
+}

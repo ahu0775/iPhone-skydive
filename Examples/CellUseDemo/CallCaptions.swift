@@ -6,9 +6,13 @@ import AVKit
 /// An alternate view of the active WebRTC screen call. The call owns the
 /// audio session. This object never starts playback, capture or phone input.
 @MainActor final class CallCaptions: NSObject, ObservableObject, @preconcurrency AVPictureInPictureControllerDelegate {
-    enum Phase { case idle, starting, running, failed }
+    enum Event: Int { case preparing = 1, attached, armed, startRequested, willStart, started, stopped }
+    var onEvent: ((Int,Int) -> Void)?
     @Published var requested = false
-    @Published private(set) var phase = Phase.idle
+    @Published private var launch = CaptionStartup()
+    var phase: CaptionStartup.Phase { launch.phase }
+    var holdsNavigation: Bool { launch.holdsNavigation }
+    var problem: CaptionStartup.Problem? { launch.problem }
     @Published private(set) var slide = CaptionTimeline.Slide(heading:"实时会话", body:"等待 ChatGPT 回复…")
     @Published private(set) var muted = false
     @Published private(set) var actions = 0
@@ -23,7 +27,7 @@ import AVKit
     private var live = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    func begin(at startedAt: Double, checking: Bool, muted: Bool, actions: Int) {
+    func begin(at startedAt: Double, checking: Bool, muted: Bool, actions: Int, handoff: Bool = false) {
         live = true
         self.muted = muted
         self.actions = actions
@@ -32,7 +36,7 @@ import AVKit
         // Consume the opt-in exactly once, never on a later return to the app.
         let shouldStart = requested
         requested = false
-        if shouldStart && !checking { start() }
+        if shouldStart && !checking { start(automatic:handoff) }
     }
 
     func check(_ checking: Bool) {
@@ -86,28 +90,49 @@ import AVKit
         if timeline.needsTick(at:now) { schedule() }
     }
 
-    func start() {
-        guard live, !timeline.checking, supported, pip == nil, phase != .starting,
-              UIApplication.shared.applicationState == .active else { return }
-        phase = .starting
+    var sourceIsVisible: Bool {
+        guard let anchor, let window = anchor.window, window.windowScene?.activationState == .foregroundActive,
+              !anchor.bounds.isEmpty, !window.isHidden else { return false }
+        var ancestor: UIView? = anchor
+        while let view = ancestor {
+            if view.isHidden || view.alpha < 0.01 { return false }
+            ancestor = view.superview
+        }
+        return window.bounds.intersects(anchor.convert(anchor.bounds,to:window))
+    }
+
+    func start(automatic: Bool = false) {
+        guard live, !timeline.checking, supported, pip == nil, !launch.pending else { return }
+        launch.request(at:now, automatic:automatic)
+        onEvent?(Event.preparing.rawValue,automatic ? 1 : 0)
         startup = Task { [weak self] in
-            // Wait briefly for SwiftUI to attach the real call strip and for
-            // AVKit to determine eligibility. Never retry a rejected start.
-            for _ in 0..<20 {
-                guard let self, !Task.isCancelled, live, phase == .starting else { return }
-                guard UIApplication.shared.applicationState == .active else { fail(); return }
-                if pip == nil, let anchor, anchor.window != nil, !anchor.bounds.isEmpty {
-                    prepare(source:anchor)
-                }
-                if let pip, pip.isPictureInPicturePossible {
-                    pip.startPictureInPicture()
-                    do { try await Task.sleep(for:.seconds(3)) } catch { return }
-                    if phase == .starting { fail() }
-                    return
-                }
+            while !Task.isCancelled, let self, self.live, self.launch.pending {
+                self.advance()
                 do { try await Task.sleep(for:.milliseconds(100)) } catch { return }
             }
-            self?.fail()
+        }
+    }
+
+    private func advance() {
+        if let pip, pip.isPictureInPictureActive {
+            pictureInPictureControllerDidStartPictureInPicture(pip)
+            return
+        }
+        let possible = pip?.isPictureInPicturePossible == true
+        var next = launch
+        let step = next.poll(at:now, active:UIApplication.shared.applicationState == .active,
+                             visible:sourceIsVisible, prepared:pip != nil, possible:possible)
+        if next != launch { launch = next }
+        switch step {
+        case .wait: break
+        case .prepare:
+            if let anchor { prepare(source:anchor) }
+        case .arm:
+            onEvent?(Event.armed.rawValue,possible ? 1 : 0)
+        case .start:
+            onEvent?(Event.startRequested.rawValue,1)
+            pip?.startPictureInPicture()
+        case .fail(let reason): fail(reason)
         }
     }
 
@@ -124,47 +149,65 @@ import AVKit
         let source = AVPictureInPictureController.ContentSource(
             activeVideoCallSourceView:source, contentViewController:call)
         let controller = AVPictureInPictureController(contentSource:source)
-        controller.canStartPictureInPictureAutomaticallyFromInline = false
+        controller.canStartPictureInPictureAutomaticallyFromInline = launch.automatic
         controller.delegate = self
         self.call = call
         content = host
         pip = controller
+        onEvent?(Event.attached.rawValue,controller.isPictureInPicturePossible ? 1 : 0)
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        guard controller === pip, live, launch.pending else { return }
+        launch.willStart(at:now)
+        onEvent?(Event.willStart.rawValue,1)
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        guard controller === pip, live, phase == .starting else { controller.stopPictureInPicture(); return }
+        guard controller === pip, live else { controller.stopPictureInPicture(); return }
+        guard launch.pending else { return }
         startup?.cancel()
         startup = nil
-        phase = .running
+        launch.didStart()
+        controller.canStartPictureInPictureAutomaticallyFromInline = false
+        onEvent?(Event.started.rawValue,1)
         render()
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
-        if controller === pip { fail() }
+        if controller === pip { fail(.rejected,code:(error as NSError).code) }
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         if controller === pip { dismiss(stop:false) }
     }
 
-    private func fail() {
-        dismiss()
-        phase = .failed
+    private func fail(_ reason: CaptionStartup.Problem, code: Int = 0) {
+        guard launch.pending else { return }
+        launch.fail(reason)
+        onEvent?(reason.rawValue,code)
+        releaseWindow(stop:true)
     }
 
     func dismiss(stop: Bool = true) {
+        if pip != nil || launch.pending { onEvent?(Event.stopped.rawValue,0) }
+        launch = CaptionStartup()
+        releaseWindow(stop:stop)
+    }
+
+    private func releaseWindow(stop: Bool) {
         startup?.cancel()
         startup = nil
         let controller = pip
         controller?.delegate = nil
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
         content?.view.isHidden = true
         if stop { controller?.stopPictureInPicture() }
         controller?.contentSource = nil
         pip = nil
         call = nil
         content = nil
-        phase = .idle
     }
 
     func end() {
@@ -177,6 +220,7 @@ import AVKit
         muted = false
         timeline = CaptionTimeline()
         render()
+        onEvent = nil
     }
 }
 
@@ -237,7 +281,6 @@ private struct InlineCaption: UIViewRepresentable {
         let height = uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height
         return CGSize(width:width,height:height)
     }
-    func updateUIView(_ view: UIView, context: Context) { captions.anchor = view }
 }
 
 struct CaptionChoice: View {
@@ -250,7 +293,7 @@ struct CaptionChoice: View {
             .font(.subheadline.weight(.medium))
             .frame(maxWidth:380, minHeight:44)
             if captions.requested {
-                Text("切换应用后仍可见，可能出现在共享画面中。可拖到屏幕角落。")
+                Text("离开首页时尝试开启，可拖到屏幕角落。字幕可能出现在共享画面中。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         } else {
@@ -270,20 +313,21 @@ struct CaptionPanel: View {
                 Spacer()
                 if captions.supported {
                     Button {
-                        if captions.phase == .running { captions.dismiss() }
+                        if captions.phase == .running || captions.phase == .armed { captions.dismiss() }
                         else { captions.start() }
                     } label: {
                         Text(captions.phase == .running ? "关闭字幕小窗" :
-                             captions.phase == .starting ? "正在开启…" : "开启字幕小窗")
+                             captions.phase == .armed ? "取消小窗" :
+                             captions.phase == .waiting || captions.phase == .starting ? "正在开启…" : "开启字幕小窗")
                             .font(.subheadline.weight(.medium)).frame(minHeight:44)
                     }
-                    .disabled(captions.phase == .starting)
+                    .disabled(captions.phase == .waiting || captions.phase == .starting)
                 }
             }
             InlineCaption(captions:captions,text:captions.slide.body)
                 .frame(maxWidth:.infinity,alignment:.leading)
-            if captions.phase == .failed {
-                Text("系统未开启画中画。共享仍在继续，可在这里看字幕。")
+            if let problem = captions.problem {
+                Text(problem.title + " 共享仍在继续。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

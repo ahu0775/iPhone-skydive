@@ -667,9 +667,6 @@ struct GlideHome: View {
                 if live.active {
                     if live.speech.enabled { ReplyVolumeWarning() }
                     sessionControls
-                    if live.streaming {
-                        CaptionPanel(captions:live.captions).padding(.top,12)
-                    }
                 } else {
                     Button {
                         if prioritizeVPNCheck { model.checkVPNReachability() }
@@ -773,6 +770,13 @@ struct GlideHome: View {
                     .scrollBounceBehavior(.basedOnSize)
             } else {
                 content.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+        }
+        .safeAreaInset(edge:.top,spacing:0) {
+            if live.streaming {
+                CaptionPanel(captions:live.captions)
+                    .multilineTextAlignment(.leading).padding(.horizontal,16)
+                    .padding(.vertical,6)
             }
         }
         .coordinateSpace(name:"home")

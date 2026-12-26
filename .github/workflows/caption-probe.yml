@@ -1,10 +1,10 @@
-# Manual check only. Uses the production view and synthetic text in a disposable iOS simulator.
-name: Verify the 131 caption view on a simulator
+# No signing, deployment, service credentials or IPA production in this workflow.
+name: Test call controls and captions before packaging
 on:
   workflow_dispatch:
     inputs:
       confirm_probe:
-        description: "Test only the 131 caption view on a standard public macOS runner."
+        description: "Test control, captions, audio and connectivity on standard public macOS runners."
         required: true
         type: boolean
         default: false
@@ -14,6 +14,54 @@ concurrency:
   group: caption-probe
   cancel-in-progress: false
 jobs:
+  regression:
+    if: inputs.confirm_probe && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 35
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify sources, diagnostic privacy and targets
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          swiftc -frontend -parse Examples/CellUseDemo/*.swift
+          python3 Scripts/check-shadowrocket.py
+          python3 Scripts/test-support.py
+          python3 Scripts/test-bootstrap.py
+          command -v rg >/dev/null || brew install ripgrep
+      - name: Exercise form input, voice prompts, captions and lifecycle
+        run: bash Scripts/test-session-options.sh
+      - name: Exercise login, audio, replies, capture and call recovery
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          failed=0
+          for test in login spoken-replies sharing-attempt call-recovery native-callbacks diagnostics support-log; do
+            echo "::group::$test"
+            bash "Scripts/test-$test.sh" || { echo "::error::$test test failed"; failed=1; }
+            echo "::endgroup::"
+          done
+          exit "$failed"
+      - name: Test core, VPN continuity, manual connection and pairing
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          swift test
+          bash Scripts/test-route-compatibility.sh
+          bash Scripts/test-ddi-prefetch.sh
+      - name: Check actual native key mapping, touch geometry and connection routes
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          python3 Scripts/bootstrap.py
+          bash Scripts/test-landscape.sh
+          bash Scripts/test-direct-route.sh
   probe:
     if: inputs.confirm_probe && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: xcode-27

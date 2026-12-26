@@ -39,6 +39,29 @@ struct SessionNote: Codable, Hashable, Sendable {
         kind == .reply || kind == .help
     }
 
+    // A question uses the current call's existing microphone and notification
+    // channel. No transcript, synthesized answer or approval token is created.
+    private static let questionTitle = "请确认 · "
+    var isVoiceQuestion: Bool { kind == .help && text.hasPrefix(Self.questionTitle) }
+
+    static func voiceQuestion(_ subject: String) -> SessionNote? {
+        let summary = subject.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
+        guard !summary.isEmpty else { return nil }
+        // Don't silently truncate an amount or recipient before asking.
+        let detail = summary.utf8.count <= 168 ? summary : "请先说「取消」，让助手简短说明操作和对象"
+        return SessionNote(.help, questionTitle + detail +
+            (summary.utf8.count <= 168 ? "\n请说「确认」或「取消」。" : "。"))
+    }
+
+    /// A voice request and a click in the same packet cannot be a reply to
+    /// one another. Handle the question but do not execute that packet's input.
+    static func asksInBatch(_ commands: [[String:Any]]) -> Bool {
+        commands.contains { entry in
+            guard let body = entry["command"] as? [String:Any] else { return false }
+            return ink(body)?.isVoiceQuestion == true
+        }
+    }
+
     var preview: SessionNote {
         let compact = text.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ")
         return SessionNote(kind,Self.clip(compact,bytes:240)) ?? self
@@ -62,6 +85,9 @@ struct SessionNote: Codable, Hashable, Sendable {
         default: return nil
         }
         guard let reply = SessionNote(.reply,text) else { return nil }
+        if reply.text.lowercased().hasPrefix("[confirm]") {
+            return voiceQuestion(String(reply.text.dropFirst("[confirm]".count)))
+        }
         for (prefix,kind) in [("[done]",Kind.done),("[help]",.help)] where reply.text.lowercased().hasPrefix(prefix) {
             return SessionNote(kind,String(reply.text.dropFirst(prefix.count)))
         }
@@ -118,7 +144,7 @@ enum ControlIssue: String, Codable, Sendable {
         case .interrupted: "音频恢复后，请在 Skydive 中继续。"
         case .disconnected: "打开 Skydive 重新连接这台 iPhone。"
         case .service: "请检查网络并开始新会话。"
-        case .confirmation: "继续之前，请先在 iPhone 上确认本次操作。"
+        case .confirmation: "请核对请求后用语音回应。服务需要单独验证时，请按提示完成。"
         }
     }
 }

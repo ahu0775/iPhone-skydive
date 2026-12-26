@@ -3,6 +3,8 @@ import Foundation
 
 @main struct CaptionTests {
     static func main() {
+        testStartup()
+        testQuestion()
         let raw = Data(#"{"type":"computer.commands","updates":[{"op":"begin","command_id":"a","command_type":"computer.label","preview":{"text":"请"}},{"op":"delta","field":"text","command_id":"a","append":"看屏幕"},{"op":"delta","field":"other","command_id":"a","append":"不要显示"}]}"#.utf8)
         guard case .preview(let parts) = ReplyPipeline.extractFastFeedback(from:raw) else { fatalError("preview") }
         precondition(parts == [.begin("a","请"),.append("a","看屏幕")])
@@ -52,6 +54,75 @@ import Foundation
         precondition(CaptionFragment.decode(["op":"begin","command_type":"computer.text","command_id":"f"]) == nil)
         let mixed = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"1","command":{"type":"computer.click"}},{"op":"ready","command_id":"2","command":{"type":"computer.label","text":"答复"}}]}"#.utf8)
         precondition(ReplyPipeline.extractFastFeedback(from:mixed) == nil)
-        print("131 captions: labels, progress, drafts, late/duplicate events, clear, safety, paging, legacy ink and mixed actions passed")
+        print("132 captions: labels, progress, drafts, late/duplicate events, clear, safety, paging, legacy ink and mixed actions passed")
+    }
+    static func testStartup() {
+        var auto = CaptionStartup()
+        auto.request(at:1,automatic:true)
+        precondition(auto.holdsNavigation)
+        precondition(auto.poll(at:1,active:false,visible:false,prepared:false,possible:false) == .wait)
+        precondition(auto.poll(at:1.1,active:true,visible:true,prepared:false,possible:false) == .prepare)
+        precondition(auto.poll(at:1.2,active:true,visible:true,prepared:true,possible:false) == .wait)
+        precondition(auto.poll(at:2.2,active:true,visible:true,prepared:true,possible:false) == .arm)
+        precondition(!auto.holdsNavigation && auto.phase == .armed)
+        precondition(auto.poll(at:2.3,active:false,visible:false,prepared:true,possible:true) == .wait)
+        auto.willStart(at:2.4)
+        auto.didStart()
+        auto.request(at:3,automatic:false)
+        auto.fail(.rejected)
+        precondition(auto.phase == .running && !auto.pending)
+        auto = CaptionStartup()
+        auto.didStart()
+        precondition(auto.phase == .idle && !auto.holdsNavigation)
+        var manual = CaptionStartup()
+        manual.request(at:1,automatic:false)
+        precondition(manual.poll(at:1,active:true,visible:true,prepared:true,possible:false) == .wait)
+        precondition(manual.poll(at:1.1,active:true,visible:true,prepared:true,possible:true) == .start)
+        precondition(manual.poll(at:1.2,active:true,visible:true,prepared:true,possible:true) == .wait)
+        precondition(manual.poll(at:7,active:true,visible:true,prepared:true,possible:true) == .fail(.timedOut))
+        manual.fail(.timedOut)
+        manual.didStart()
+        precondition(manual.phase == .failed && !manual.holdsNavigation && manual.problem == .timedOut)
+        manual.request(at:8,automatic:false)
+        manual.fail(.rejected)
+        precondition(manual.problem == .rejected)
+        for (visible, active, error) in [(false,true,CaptionStartup.Problem.sourceMissing),
+                                        (false,false,.inactive),(true,true,.unavailable)] {
+            manual.request(at:10,automatic:false)
+            precondition(manual.poll(at:14,active:active,visible:visible,prepared:visible,possible:false) == .fail(error))
+            manual.fail(error)
+            precondition(!manual.pending && !manual.holdsNavigation)
+        }
+        auto.request(at:0,automatic:true)
+        _ = auto.poll(at:0.2,active:true,visible:true,prepared:true,possible:true)
+        precondition(auto.poll(at:0.5,active:true,visible:true,prepared:true,possible:true) == .arm)
+        precondition(auto.poll(at:9,active:false,visible:false,prepared:true,possible:false) == .fail(.unavailable))
+        print("132 caption startup, manual/automatic, delayed readiness, close, rejection and timeout passed")
+    }
+
+    static func testQuestion() {
+        let label = ["type":"computer.label","text":"[confirm] 下单购买一件商品，共 8 元"]
+        let prompt = SessionNote.ink(label)!
+        precondition(prompt.isVoiceQuestion && prompt.needsAlert && prompt.showsInLiveActivity)
+        precondition(prompt.text.contains("8 元") && prompt.text.contains("取消"))
+        precondition(SessionNote.ink(["type":"computer.text","text":"[confirm] 示例"]) == nil)
+        precondition(SessionNote.ink(["type":"computer.label","text":"[confirm] "]) == nil)
+        precondition(!SessionNote.ink(["type":"computer.label","text":"普通登录"])!.isVoiceQuestion)
+        precondition(SessionNote.voiceQuestion(String(repeating:"示",count:100))!.text.contains("简短"))
+        precondition(ReplyPipeline.shouldNotify(prompt,backgrounded:true,bannersAvailable:true,enabled:true))
+        precondition(!ReplyPipeline.shouldClearNote(prompt))
+        let click = ["command":["type":"computer.click"]]
+        precondition(SessionNote.asksInBatch([click,["command":label]]))
+        precondition(SessionNote.asksInBatch([["command":label],click]))
+        precondition(!SessionNote.asksInBatch([click]))
+        let data = Data(#"{"type":"computer.commands","updates":[{"op":"ready","command_id":"a","command":{"type":"computer.label","text":"[confirm] 永久删除草稿"}}]}"#.utf8)
+        guard case .inkBatch(let commands) = ReplyPipeline.extractFastFeedback(from:data),
+              commands.first?.note?.isVoiceQuestion == true else { fatalError("missing voice question") }
+        var timeline = CaptionTimeline()
+        timeline.begin(at:0)
+        timeline.show(prompt,at:1)
+        precondition(timeline.slide(at:1).heading == "等待语音确认")
+        precondition(timeline.slide(at:1).body.contains("8 元"))
+        print("132 question preview, alert, mixed batch isolation and fast path passed")
     }
 }

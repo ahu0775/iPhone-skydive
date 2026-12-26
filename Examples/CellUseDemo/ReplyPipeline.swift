@@ -236,7 +236,7 @@ enum ReplyPipeline {
         if incoming?.kind == .progress && current?.needsAlert == true {
             return true
         }
-        if isLocal, incoming?.kind == .help,
+        if isLocal, incoming?.kind == .help, incoming?.isVoiceQuestion != true,
            current?.needsAlert == true, current?.kind != .help,
            sinceLastServerReply < 6 {
             return true

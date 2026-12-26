@@ -38,6 +38,11 @@ import Foundation
                     precondition(quickText.contains("[[skydive:open:") == paired)
                     precondition(quickText.contains("文件夹") == !paired)
                     precondition(text.contains("computer.click") && text.contains("computer.text"))
+                    for token in ["普通账号登录","[confirm]","付款或下单","不可恢复的删除","授予权限","账号安全变更",
+                                  "听本人回答","取消","enter","backspace"] {
+                        precondition(text.contains(token) && quickText.contains(token))
+                        precondition(saved.template.contains(token))
+                    }
                 case .custom:
                     precondition(context == sample)
                 }
@@ -62,6 +67,20 @@ import Foundation
         precondition(SessionCheck.decode(["outcome":"allowed","decision":"denied"]).decision == .blocked)
         precondition(SessionCheck.decode(["outcome":["more":false]]).decision == .unknown)
         precondition(SessionCheck.decode(["outcome":42]).kind == 4)
+        var review = ServiceReview()
+        precondition(review.finish(.completed) == .completed && !review.awaitingOwner)
+        precondition(review.finish(.owner) == .owner && review.awaitingOwner)
+        precondition(review.finish(.completed) == .owner)
+        precondition(review.finish(.unknown) == .unknown && review.awaitingOwner)
+        precondition(review.finish(.failed) == .failed && review.awaitingOwner)
+        precondition(review.finish(.blocked) == .blocked)
+        precondition(review.finish(.allowed) == .allowed && !review.awaitingOwner)
+        precondition(ServiceReview.requestsOwner(["type":"computer.confirm"]))
+        precondition(ServiceReview.requestsOwner(["type":"computer.request_confirmation"]))
+        precondition(ServiceReview.requestsOwner(["type":"computer.click","requires_confirmation":true]))
+        precondition(!ServiceReview.requestsOwner(["type":"computer.press","key":"enter"]))
+        precondition(!ServiceReview.requestsOwner(["type":"computer.text","text":"确认"]))
+        print("132 default, custom prompts, explicit owner review, service rejection and fresh allow passed")
         var typed = TypedInstruction()
         typed.set("  打开计算器  ")
         let packet = typed.take()

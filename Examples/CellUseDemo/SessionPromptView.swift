@@ -140,7 +140,7 @@ struct SessionPromptView: View {
             } header: {
                 Text("手机操作说明")
             } footer: {
-                Text("建立会话时自动补充画面宽高。快速启动不可用时会改用桌面点击说明。")
+                Text("普通登录可继续。下单付款、永久删除、授权和账号安全变更由助手识别并询问。听清事项后说「确认」或「取消」。识别可能遗漏，请看屏核对。系统验证仍由你完成。")
             }
         case .custom:
             Section {

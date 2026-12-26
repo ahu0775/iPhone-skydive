@@ -69,3 +69,26 @@ SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -lDeviceHubCore -Xlinker -rpath -Xlinker "$tmp" \
     Examples/CellUseDemo/GlideScreenGeometry.swift "$tmp/main.swift" -o "$tmp/landscape"
 "$tmp/landscape"
+cat > "$tmp/main.swift" <<'SWIFT'
+import CellUse
+import DeviceHubCore
+struct GlideError: Error { init(_ message: String) {} }
+
+let inputs: [(LiveKey,UInt16,UInt8)] = [
+    (.enter,0x28,0), (.backspace,0x2a,0), (.tab,0x2b,0), (.previousField,0x2b,2),
+    (.escape,0x29,0), (.space,0x2c,0), (.left,0x50,0), (.right,0x4f,0),
+    (.up,0x52,0), (.down,0x51,0), (.selectAll,0x04,8)
+]
+precondition(inputs.count == LiveKey.allCases.count)
+for (key,usage,modifiers) in inputs {
+    for phase in [InputPhase.press, .release] {
+        let command = KeyCommand(key:key.phoneKey, phase:phase, modifiers:key.phoneModifiers)
+        let translated = try NativeKeyboardMap.translate(command)
+        precondition(translated.usage == usage && translated.modifiers.rawValue == modifiers && translated.phase == phase)
+    }
+}
+print("132 native phone keyboard mapping and release edges passed")
+SWIFT
+swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -lDeviceHubCore -Xlinker -rpath -Xlinker "$tmp" \
+    "$core/../DeviceHubTransport/NativeKeyboardMap.swift" Examples/CellUseDemo/{GlideCommands,PhoneKeys}.swift "$tmp/main.swift" -o "$tmp/phone-keys"
+"$tmp/phone-keys"

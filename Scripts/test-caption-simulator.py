@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import sys
+import tempfile
 import time
 
 standalone = os.getenv("SKYDIVE_CAPTION_PROBE") == "1"
@@ -13,7 +14,12 @@ standalone = os.getenv("SKYDIVE_CAPTION_PROBE") == "1"
 def run(*cmd, timeout=60):
     if standalone:
         print("Simulator check:", *cmd[:3], flush=True)
-    return subprocess.check_output(cmd, text=True, timeout=timeout).strip()
+    # A child of a long-lived simulator service can inherit stdout. Wait for
+    # simctl itself, not EOF on a pipe still owned by the simulated device.
+    with tempfile.TemporaryFile(mode="w+b") as output:
+        subprocess.run(cmd, stdout=output, timeout=timeout, check=True)
+        output.seek(0)
+        return output.read().decode("utf-8").strip()
 
 def sim(*cmd, timeout=60):
     return run("xcrun", "simctl", *cmd, timeout=timeout)
@@ -28,7 +34,7 @@ def check(tmp):
     else:
         if standalone:
             raise AssertionError("no installed iOS 27 iPhone runtime")
-        print("131 simulator capability unavailable: no installed iOS 27 iPhone runtime")
+        print("132 simulator capability unavailable: no installed iOS 27 iPhone runtime")
         return
     bundle = "org.example.SkydiveCaptionCheck"
     app = tmp / "Check.app"
@@ -45,21 +51,34 @@ import AVKit
     @StateObject private var captions = CallCaptions()
     var body: some Scene {
         WindowGroup {
-            CaptionPanel(captions:captions).task {
+            ScrollView { Color.clear.frame(height:2000) }
+            .safeAreaInset(edge:.top,spacing:0) { CaptionPanel(captions:captions) }
+            .task {
                 captions.begin(at:0, checking:false, muted:false, actions:0)
                 captions.show(SessionNote(.reply, "测试字幕")!, at:1)
-                for _ in 0..<30 {
+                for _ in 0..<100 {
                     try? await Task.sleep(for:.milliseconds(100))
-                    if captions.anchor?.window != nil && captions.anchor?.bounds.isEmpty == false { break }
+                    if captions.sourceIsVisible { break }
                 }
-                let visible = captions.anchor?.window != nil && captions.anchor?.bounds.isEmpty == false
+                let visible = captions.sourceIsVisible
                 let ok = captions.slide.body == "测试字幕" && visible
                 let supported = AVPictureInPictureController.isPictureInPictureSupported()
                 let snapshot = captions.slide.body
                 captions.status(muted:true, actions:2)
                 let updated = captions.actions == 2 && captions.muted && captions.slide.body == snapshot
+                var lifecycle = true
+                if supported && visible {
+                    captions.start(automatic:true)
+                    for _ in 0..<40 {
+                        if captions.phase != .waiting { break }
+                        try? await Task.sleep(for:.milliseconds(100))
+                    }
+                    lifecycle = captions.phase == .armed && !captions.holdsNavigation
+                    captions.dismiss()
+                    lifecycle = lifecycle && captions.phase == .idle
+                }
                 captions.end()
-                let cleared = captions.slide.body != "测试字幕" && captions.phase == .idle
+                let cleared = captions.slide.body != "测试字幕" && captions.phase == .idle && lifecycle
                 let value = ok && updated && cleared ? (supported ? "supported" : "unsupported") : "failed"
                 try? value.write(to:URL.documentsDirectory.appendingPathComponent("check.txt"),
                                  atomically:true,encoding:.utf8)
@@ -75,30 +94,30 @@ import AVKit
     run("codesign","--force","--sign","-",app)
     device = sim("create", "SkydiveCaptionCheck",phone["deviceTypeIdentifier"],runtime)
     try:
-        print("131 simulator: booting disposable iPhone",flush=True)
+        print("132 simulator: booting disposable iPhone",flush=True)
         # Do not pipe bootstatus through check_output. A launched subprocess can
         # inherit the descriptor and hold it open after the boot command exits.
         subprocess.run(["xcrun","simctl","bootstatus",device,"-b"],
                        stdout=subprocess.DEVNULL, check=True,timeout=420 if standalone else 100)
-        print("131 simulator: boot completed",flush=True)
-        sim("install",device,app,timeout=120 if standalone else 60)
+        print("132 simulator: boot completed",flush=True)
+        sim("install",device,app,timeout=220 if standalone else 60)
         sim("launch",device,bundle,timeout=120 if standalone else 60)
         result = Path(sim("get_app_container",device,bundle,"data"))/"Documents/check.txt"
         for _ in range(120 if standalone else 24):
             if result.exists():
                 value = result.read_text().strip()
                 if value not in ("supported","unsupported"):
-                    raise AssertionError("caption view lifecycle failed on simulator")
-                print("131 simulator inline call view and cleanup passed. PiP capability:",value)
+                    raise AssertionError("caption view, source visibility or lifecycle failed on simulator")
+                print("132 simulator inline call view and cleanup passed. PiP capability:",value)
                 return
             time.sleep(0.5)
         if standalone:
             raise AssertionError("no result from probe app")
-        print("131 simulator capability unavailable: test app did not report")
+        print("132 simulator capability unavailable: test app did not report")
     finally:
         try:
             if standalone:
-                print("131 simulator: removing disposable simulator",flush=True)
+                print("132 simulator: removing disposable simulator",flush=True)
             subprocess.run(["xcrun","simctl","shutdown",device],check=False,timeout=90 if standalone else 30)
         finally:
             sim("delete",device,timeout=120 if standalone else 60)
@@ -107,6 +126,6 @@ if os.getenv("GITHUB_ACTIONS") == "true":
     try:
         check(Path(sys.argv[1]))
     except (subprocess.SubprocessError, OSError) as exc:
-        print("131 simulator capability unavailable:",type(exc).__name__,getattr(exc,"cmd",[])[:3])
+        print("132 simulator capability unavailable:",type(exc).__name__,getattr(exc,"cmd",[])[:3])
         if standalone:
             raise
