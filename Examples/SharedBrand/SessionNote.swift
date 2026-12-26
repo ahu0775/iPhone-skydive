@@ -11,7 +11,10 @@ struct SessionNote: Codable, Hashable, Sendable {
     init?(_ kind: Kind, _ raw: String?) {
         guard let raw else { return nil }
         let clean = String(raw.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
+            // Foundation includes the Unicode join controls in controlCharacters.
+            // Preserve joined emoji and scripts across character-based pages.
+            $0.value == 0x200D || $0.value == 0x200C ||
+                !CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
         }).trimmingCharacters(in:.whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
         self.kind = kind
