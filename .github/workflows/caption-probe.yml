@@ -80,14 +80,7 @@ jobs:
           rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
           bash Scripts/test-launch-worker.sh
           bash Scripts/build-glide-pairing.sh
-          for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-            library=".build/glide-pairing/Rust/.build/cargo/$target/release/libdevice_hub_ffi.a"
-            xcrun nm -gU "$library" > "$RUNNER_TEMP/keyboard-symbols.txt"
-            for symbol in keyboard_begin keyboard_end keyboard_status invalidate_keys track_key; do
-              grep -E "[[:space:]]_skydive_$symbol$" "$RUNNER_TEMP/keyboard-symbols.txt" >/dev/null
-            done
-          done
-          echo "Native keyboard exports passed for both Apple targets"
+          bash Scripts/test-keyboard-link.sh
   probe:
     if: inputs.confirm_probe && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: xcode-27
