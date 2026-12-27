@@ -230,5 +230,14 @@ patch --batch --forward -F 0 -p1 < "$project_root/Patches/context-lock.patch"
 cp "$project_root/Patches/pair-setup.rs" "$project_root/Patches/phone-ddi.rs" Rust/DeviceHubFFI/src/
 echo "void skyphone_pairing_validator(int (*check)(int));" >> Rust/DeviceHubFFI/include/device_hub_ffi.h
 python3 "$project_root/Scripts/enable-device-trust.py"
+if [[ "${1:-}" == "--check-only" ]]; then
+    # Exercise the exact production overlay, including the target-specific
+    # keyboard transport. Do not link, sign or package anything in preflight.
+    SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" IPHONEOS_DEPLOYMENT_TARGET=27.0 \
+        rustup run "$RUSTUP_TOOLCHAIN" cargo check --locked --release \
+        --manifest-path Rust/Cargo.toml --package device-hub-ffi --target aarch64-apple-ios
+    echo "Native iPhone keyboard and complete pairing overlay typecheck passed"
+    exit 0
+fi
 bash Scripts/build-protocol-xcframework.sh
 rsync -a Rust/Artifacts/DeviceHubFFI.xcframework/ ../devicehub/Rust/Artifacts/DeviceHubFFI.xcframework/

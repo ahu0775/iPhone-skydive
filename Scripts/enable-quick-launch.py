@@ -110,7 +110,13 @@ text = replace_once(text, '''            let mut sink = HidKeyboardStateSink {
 for name in ('keyboard-lease', 'call-keyboard'):
     (src / (name.replace('-', '_') + '.rs')).write_bytes(
         (Path(__file__).resolve().parents[1] / 'Patches' / (name + '.rs')).read_bytes())
-text += '\n#[path="keyboard_lease.rs"] mod keyboard_lease;\n#[path="call_keyboard.rs"] mod call_keyboard;\n'
+# Keep the quick_launch include at EOF. The subsequent pinned iOS 27
+# developer image patch requires that exact terminal context.
+text = replace_once(text, 'include!("foreground.rs");', '''#[path = "keyboard_lease.rs"]
+mod keyboard_lease;
+#[path = "call_keyboard.rs"]
+mod call_keyboard;
+include!("foreground.rs");''')
 text = replace_once(text, '    let launches = new_launch_worker();', '''    let keyboard_owner = call_keyboard::Owner::attach();
     let mut call_keys: Option<call_keyboard::Keyboard> = None;
     let open_keys = |token| call_keyboard::open(token, launch_adapter.clone(), launch_handshake.clone());

@@ -45,7 +45,23 @@ with tempfile.TemporaryDirectory() as name:
     assert "tokio::spawn" not in separate and "tokio::time::timeout" in separate
     subprocess.run(["git", "apply", "--no-index", str(ROOT / "Patches/cellular-restart.patch")],
                    cwd=tmp, check=True)
-    print("Phone input: zero registrations at startup/repair, one separate lease path, park patch compatible")
+    # Production appends phone-ddi.rs *at EOF*. A patch can pass the PNG and
+    # park steps yet break this final hunk. Exercise the real follow-on
+    # protocol/manifest/header transformations and the dedicated device path.
+    ffi = src.parent
+    for rel in (ffi / "Cargo.toml", ffi / "include/device_hub_ffi.h", Path("Vendor/idevice/idevice/src/sni.rs")):
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / ".build/devicehub" / rel, tmp / rel)
+    subprocess.run(["git", "apply", "--no-index", "--include=Rust/DeviceHubFFI/src/protocol.rs",
+                    "--include=Rust/DeviceHubFFI/Cargo.toml","--include=Rust/DeviceHubFFI/include/device_hub_ffi.h",
+                    str(ROOT / "Patches/idevice-cryptex.patch")], cwd=tmp, check=True)
+    subprocess.run([sys.executable, str(ROOT / "Scripts/enable-device-trust.py")], cwd=tmp, check=True)
+    final = (tmp / src / "protocol.rs").read_text(encoding="utf8")
+    assert final.rstrip().endswith('include!("phone-ddi.rs");')
+    assert final.count('mod call_keyboard;') == final.count('mod keyboard_lease;') == 1
+    assert 'device_trust::checked()' in final and 'phone_ddi::prepare(' in final
+    assert 'call_keyboard::Owner::attach()' in phone(final)
+    print("Phone input: zero registrations at startup/repair, separate lease, park, developer image and device trust compatible")
     if sys.platform == "darwin":
         main = tmp / "tests.rs"
         main.write_text('#[path="Rust/DeviceHubFFI/src/phone_keys.rs"] mod phone_keys;\n'
