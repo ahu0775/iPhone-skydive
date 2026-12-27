@@ -67,6 +67,9 @@ jobs:
       - name: Check the complete iPhone transport before packaging
         run: |
           set -euo pipefail
+          # Match ios.yml. The macOS floor used by Swift tests above must
+          # not leak into the pinned Rust host tools (rust-lang/rust#157750).
+          unset MACOSX_DEPLOYMENT_TARGET
           if ! command -v rustup >/dev/null; then
             brew install rustup
             export PATH="$(brew --prefix rustup)/bin:$PATH"
