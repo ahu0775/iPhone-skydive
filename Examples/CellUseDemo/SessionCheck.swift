@@ -77,3 +77,35 @@ struct ServiceReview {
         }
     }
 }
+
+// A safety check clears the live observation. Keep only its visual reference
+// in memory, never text or a pending command. Hand it to at most ONE early
+// text command, and only after an explicit pass of that same check.
+struct ReviewedTyping<Sample> {
+    private var reference: Sample?
+    private var scene: UUID?
+    private var started = 0.0
+    private var allowed: Double?
+
+    mutating func begin(reference: Sample?, scene: UUID, at time: Double) {
+        self.reference = reference
+        self.scene = scene
+        started = time
+        allowed = nil
+    }
+
+    mutating func finish(_ result: SessionCheck, before: UUID, after: UUID, at time: Double) {
+        guard result == .allowed, allowed == nil, scene == before,
+              time >= started, time - started <= 2 else { self = Self(); return }
+        scene = after
+        allowed = time
+    }
+
+    mutating func take(plainText: Bool, scene: UUID, arrival: Double, now: Double) -> Sample? {
+        defer { self = Self() }
+        guard plainText, scene == self.scene, let allowed,
+              arrival >= allowed, arrival - allowed <= 0.8,
+              now >= arrival, now - allowed <= 1.2 else { return nil }
+        return reference
+    }
+}

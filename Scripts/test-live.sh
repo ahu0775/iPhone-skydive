@@ -51,6 +51,29 @@ try check(#"{"type":"computer.text","text":"Café 🌍 東京"}"#,.typeText("Caf
 try check(#"{"type":"computer.press","character":"👩🏽‍💻"}"#,.typeText("👩🏽‍💻"))
 precondition(!LiveText.needsPaste(String(repeating:"a",count:32)))
 precondition(LiveText.needsPaste(String(repeating:"a",count:33)))
+func checkTypingMode() {
+    let name = "TypingTests." + UUID().uuidString
+    let prefs = UserDefaults(suiteName:name)!
+    defer { prefs.removePersistentDomain(forName:name) }
+    precondition(PhoneTyping.load(from:prefs) == .background)
+    for mode in PhoneTyping.allCases {
+        mode.save(to:prefs)
+        precondition(PhoneTyping.load(from:prefs) == mode)
+        for outside in [true,false] {
+            for sharing in [true,false] {
+                precondition(mode.usesKeyboard(sharing:sharing,outside:outside) ==
+                    (mode == .background && sharing && outside))
+            }
+        }
+        precondition(LiveText.preferPaste("form",mode:mode) == (mode == .background))
+        precondition(!LiveText.preferPaste("a",mode:mode))
+        precondition(LiveText.preferPaste("汉",mode:mode))
+        precondition(LiveText.preferPaste("🪂",mode:mode))
+        precondition(LiveText.preferPaste(String(repeating:"a",count:33),mode:mode))
+    }
+}
+checkTypingMode()
+print("Typing preference, live sharing boundaries and whole text routing passed")
 precondition(LiveText.accepts(String(repeating:"🍎",count:1024)))
 for invalid in ["", "a\0b", "a\rb", "a\tb", "a\u{2028}b", String(repeating:"🍎",count:1025)] {
     rejected(["type":"computer.text","text":invalid])
@@ -177,7 +200,7 @@ for input: [String:Any] in [
 try check(#"{"type":"computer.press","key":"a"}"#,.typeText("a"))
 try check(#"{"type":"computer.text","text":"测试账户"}"#,.typeText("测试账户"))
 precondition(LiveKey.parse(["type":"computer.text","text":"enter"]) == nil)
-print("132 form input, named keys, conflicting fields and unsupported chords passed")
+print("133 form input, named keys, conflicting fields and unsupported chords passed")
 rejected(["type":"computer.click","button":"right"])
 func state(_ background:Bool, _ input:Bool, _ frame:Bool, device:Bool = true, channel:Bool = true) -> GlideControlState {
     GlideControlState.evaluate(sameDevice:device,channelOpen:channel,background:background,inputReady:input,freshFrame:frame)

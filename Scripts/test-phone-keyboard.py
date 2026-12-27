@@ -33,10 +33,23 @@ with tempfile.TemporaryDirectory() as name:
     assert result.index("phone_key(indigo_hid, intent).await?,") < result.index("key.released();")
     assert (tmp / src / "phone_keys.rs").read_bytes() == (ROOT / "Patches/phone-keys.rs").read_bytes()
     assert 'let observationMode = "pngWithTapInput"' in (ROOT / "Examples/CellUseDemo/ProbeModel.swift").read_text(encoding="utf8")
-    print("Phone input: reproduced two legacy registrations, zero after startup and repair patch")
+    for name in ("keyboard-lease", "call-keyboard"):
+        assert (tmp / src / (name.replace("-", "_") + ".rs")).read_bytes() == (ROOT / "Patches" / (name + ".rs")).read_bytes()
+    assert "call_keyboard::Owner::attach()" in loop and "open_keys(None)" in loop
+    assert "opening.set(open_keys(keyboard_owner.as_ref().and_then(|o| o.request())))" in loop
+    assert "if !keyboard.active() { continue; }" in loop and "Some(keyboard.service)" in loop
+    assert loop.index("if !k.current()") < loop.index("if !keyboard.active()") < loop.index("Some(keyboard.service)")
+    separate = (tmp / src / "call_keyboard.rs").read_text()
+    assert separate.count(".create_keyboard_service(") == 1
+    assert separate.index("let Some(token)") < separate.index("::connect_rsd") < separate.index(".create_keyboard_service(")
+    assert "tokio::spawn" not in separate and "tokio::time::timeout" in separate
+    subprocess.run(["git", "apply", "--no-index", str(ROOT / "Patches/cellular-restart.patch")],
+                   cwd=tmp, check=True)
+    print("Phone input: zero registrations at startup/repair, one separate lease path, park patch compatible")
     if sys.platform == "darwin":
         main = tmp / "tests.rs"
         main.write_text('#[path="Rust/DeviceHubFFI/src/phone_keys.rs"] mod phone_keys;\n'
+                        '#[path="Rust/DeviceHubFFI/src/keyboard_lease.rs"] mod keyboard_lease;\n'
                         '#[path="Rust/DeviceHubFFI/src/key_completion.rs"] mod completion;\n',
                         encoding="utf8")
         binary = tmp / "test-phone-keys"

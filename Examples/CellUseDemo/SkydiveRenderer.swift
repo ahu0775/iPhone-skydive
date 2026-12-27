@@ -141,6 +141,14 @@ struct ScreenSample: Sendable {
     }
 
     var count: Int { pixels.count }
+
+    // Require the same sampled content on a new frame. A thin blinking caret
+    // can change a handful of samples. Empty screens never establish identity.
+    func matchesReviewedInput(_ before: Self) -> Bool {
+        guard hasContent, before.hasContent, let delta = changed(from:before) else { return false }
+        return delta <= min(24, count / 1000)
+    }
+
     var hasContent: Bool {
         guard let first = pixels.first else { return false }
         return pixels.lazy.filter { Self.differs(first,$0) }.prefix(8).count == 8

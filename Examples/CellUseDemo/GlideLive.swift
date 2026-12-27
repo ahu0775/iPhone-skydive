@@ -336,6 +336,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         didSet { if checking != oldValue { captions.check(checking) } }
     }
     private var serviceReview = ServiceReview()
+    @ObservationIgnored private var reviewedTyping = ReviewedTyping<ScreenSample>()
     private var inputLease = CallInputLease()
     private var generation = UUID()
     private var device: DeviceSession?
@@ -475,6 +476,34 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var otherAudio = false
     var streaming: Bool { connected && armed && !audioInterrupted }
 
+    private(set) var typingMode = PhoneTyping.load()
+    @ObservationIgnored private let callKeyboard = CallKeyboard()
+    @ObservationIgnored private var keyboardPhase = CallKeyboard.Phase.off
+
+    func setTypingMode(_ mode: PhoneTyping) {
+        guard mode != typingMode else { return }
+        typingMode = mode
+        mode.save()
+        syncKeyboard()
+        if streaming { requireNewFrame() }
+    }
+
+    private func syncKeyboard() {
+        reviewedTyping = ReviewedTyping()
+        skydive_invalidate_keys()
+        callKeyboard.update(typingMode,sharing:streaming,outside:leftApp,now:ProcessInfo.processInfo.systemUptime)
+        _ = keyboardSettled()
+    }
+
+    private func keyboardSettled() -> Bool {
+        let next = callKeyboard.phase(now:ProcessInfo.processInfo.systemUptime)
+        if keyboardPhase != next {
+            keyboardPhase = next
+            SupportTrace.log(.touch,"共享键盘状态变化",.info,[.state:Int(next.rawValue)])
+        }
+        return next != .opening
+    }
+
     private(set) var micPercent = MicInput.load()
     func setMicPercent(_ percent: Int) {
         micPercent = MicInput.save(percent)
@@ -501,6 +530,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             cancelText()
             initialNavigation = false
             audioInterrupted = true
+            syncKeyboard()
             captions.end()
             diagnostics.interruption()
             requireNewFrame()
@@ -525,6 +555,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 try Self.activateAudio()
                 guard capture?.startCapture() == true else { audioFailed(); return }
             } catch { audioFailed(); return }
+            syncKeyboard()
             requireNewFrame()
             microphone?.isEnabled = !micMuted
             speech.begin()
@@ -555,6 +586,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         needsUnmute = false
         paused = false
         armed = true
+        syncKeyboard()
         shareAfter = Date()
         frameTime = .distantPast
         do {
@@ -761,6 +793,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         requestedApp = nil
         audioInterrupted = false
         armed = false
+        syncKeyboard()
         speech.finish()
         launcher.cancelLaunch()
         transition = UUID()
@@ -790,6 +823,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if !value { cancelText() }
         waitingSince = nil
         leftApp = value
+        syncKeyboard()
         activity.setBackgrounded(value)
         guard connected else {
             if awaitingPicker { return }
@@ -816,6 +850,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         displayCapture = nil
         displayCaptureFrame = nil
         armed = false
+        syncKeyboard()
         speech.finish()
         launcher.cancelLaunch()
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
@@ -1188,6 +1223,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     }
                     frameTime = .distantPast
                 case .ready:
+                    // Publish actionable frames only after the input mode has
+                    // settled. If registration fails the discrete path remains.
+                    guard keyboardSettled() else { continue }
                     guard let f = frame, f.metadata.receivedAt > processed else { continue }
                     let stamp = f.metadata.receivedAt
                     let prior = sampled
@@ -1393,16 +1431,26 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         switch event["type"] as? String {
         case "computer.safety.started":
             SupportTrace.log(.command,"安全检查开始",.info,[.command:traceOrdinal])
+            let canReview = !checking && !serviceReview.awaitingOwner && !touching && !actionInFlight &&
+                feedback.pending == nil && streaming && leftApp && model.backgrounded &&
+                model.inputReady && device != nil && model.session?.id == device?.id &&
+                frameTime > max(lastAction,shareAfter) && GlideControlState.captureIsFresh(frameTime,now:Date()) &&
+                model.latestFrame.map(valid) == true
+            let reference = canReview ? publishedSample : nil
             cancelText()
             initialNavigation = false
             checking = true
             requireNewFrame()
+            reviewedTyping.begin(reference:reference,scene:transition,at:arrival)
             return
         case "computer.safety.finished":
             let result = SessionCheck.decode(event)
             SupportTrace.log(.command,"服务检查结果",.info,[.command:traceOrdinal,.state:result.decision.rawValue,.kind:result.kind])
+            let beforeCheck = transition
             requireNewFrame()
-            switch serviceReview.finish(result.decision) {
+            let decision = serviceReview.finish(result.decision)
+            reviewedTyping.finish(decision,before:beforeCheck,after:transition,at:arrival)
+            switch decision {
             case .blocked:
                 SupportTrace.log(.command,"服务明确阻止操作",.warning,[.command:traceOrdinal])
                 failure = .safetyBlocked
@@ -1523,6 +1571,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             }
             traceOrdinal += 1
             let serial = traceOrdinal
+            let checkedScreen = reviewedTyping.take(
+                plainText:arrival < inputSince && !checking && !hasQuestion && kind == "computer.text" &&
+                    !QuickLaunch.reserved(body) && launch == nil && leftApp && model.backgrounded,
+                scene:transition,arrival:arrival,now:began)
             traceCommandAt = began
             if SupportTrace.enabled {
                 if traceReceipts.count >= 1024 { traceReceipts.removeAll(keepingCapacity:true) }
@@ -1560,6 +1612,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             var screenDelay: TimeInterval?
             var tapPoint: CGPoint?
             var tapped = false
+            var sentText = false
             var navigated = false
             var verticalScroll = false
             var issue: GlideReport.Result = .paused
@@ -1570,7 +1623,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 let current = transition
                 guard streaming, !actionInFlight, leftApp == model.backgrounded,
                       launch != nil || GlideCursor.permitsCommand(body, outsideApp:leftApp) else { throw GlideError("屏幕控制已暂停。") }
-                guard arrival >= inputSince, feedback.accepts(arrival:arrival,kind:kind) else {
+                guard arrival >= inputSince || checkedScreen != nil, feedback.accepts(arrival:arrival,kind:kind) else {
                     issue = .oldView
                     throw GlideError("正在等待基于最新屏幕画面的指令。")
                 }
@@ -1591,6 +1644,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 guard transition == current, streaming, leftApp == model.backgrounded,
                       frameTime > max(lastAction,shareAfter), let geometry = screenGeometry,
                       model.latestFrame.map(valid) == true else { throw GlideError("屏幕画面已变化。") }
+                if let checkedScreen {
+                    issue = .screenChanged
+                    let matches = !checking && !touching && leftApp && model.backgrounded && model.inputReady &&
+                        model.session?.id == device?.id && publishedSample.matchesReviewedInput(checkedScreen)
+                    SupportTrace.log(.command,"放行后核对输入画面",.info,[.command:serial,.sameView:matches ? 1 : 0])
+                    guard matches else { throw GlideError("输入画面已改变，请重新确认输入框。") }
+                }
                 issue = actionKind == .unknown ? .unsupported : .invalidAction
                 let verticalDrag = cursor.isVerticalDrag
                 let reference = dragReference ?? publishedSample
@@ -1751,7 +1811,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     actionInFlight = true
                     defer { actionInFlight = false }
                     let contextIsValid = { @MainActor in
-                        self.transition == current && self.streaming && self.leftApp && model.backgrounded && model.inputReady &&
+                        self.transition == current && self.streaming && !self.checking && self.leftApp && model.backgrounded && model.inputReady &&
                         // Publication is frozen until delivery completes. Validate the
                         // latest capture, including orientation and input revision.
                         model.session?.id == device.id && model.latestFrame.map(self.valid) == true
@@ -1759,15 +1819,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     deliveryStarted = true
                     SupportTrace.log(.touch,"进入输入传递阶段",.info,[.command:serial,
                         .elapsedMs:SupportTrace.since(began),.ready:contextIsValid() ? 1 : 0],tags:[actionKind])
-                    if case let .typeText(text) = action, LiveText.needsPaste(text) {
-                        guard contextIsValid() else { throw GlideError("屏幕画面已变化。") }
-                        try await PairedLauncher.withStagedText(text) {
-                            guard contextIsValid() else { throw GlideError("屏幕画面已变化。") }
-                            try await KeyRelease.send {
-                                try await device.command(.keyTap(.character("v"), modifiers: [.command]))
-                            }
+                    let direct = { @MainActor in
+                        if case .typeText = action {
+                            SupportTrace.log(.touch,"直接传递文本按键",.info,[.command:serial])
                         }
-                    } else {
                         try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:contextIsValid,send:{ event in
                             let command = try geometry.command(for:event)
                             if case .tap = event {
@@ -1783,6 +1838,19 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                             }
                         })
                     }
+                    if case let .typeText(text) = action {
+                        guard contextIsValid(), !touching, keyboardSettled() else { throw GlideError("屏幕画面已变化。") }
+                        try await PairedLauncher.sendText(text,mode:typingMode,paste:{
+                            guard contextIsValid() else { throw GlideError("屏幕画面已变化。") }
+                            SupportTrace.log(.touch,"整段传递文本",.info,[.command:serial])
+                            try await KeyRelease.send {
+                                try await device.command(.keyTap(.character("v"), modifiers: [.command]))
+                            }
+                        },direct:direct)
+                        sentText = true
+                    } else {
+                        try await direct()
+                    }
                     try Task.checkCancellation()
                     inputs += 1; lastAction = Date()
                 }
@@ -1792,6 +1860,18 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 }
                 if inputs > before && streaming {
                     if note?.kind == .help || note?.kind == .done { display(nil) }
+                }
+                if sentText && streaming {
+                    // Give the service a post-write frame before it plans the
+                    // next step. Pixel changes do not prove the actual string.
+                    let sentAt = lastAction
+                    try await frameGate.wait(until:ContinuousClock.now.advanced(by:.milliseconds(900))) {
+                        streaming && transition == current && frameTime <= sentAt
+                    }
+                    let fresh = streaming && transition == current && frameTime > sentAt
+                    let changed = fresh ? publishedSample.changed(from:reference) : nil
+                    SupportTrace.log(.capture,"文字传递后检查画面",.info,
+                        [.command:serial,.fresh:fresh ? 1 : 0,.changed:(changed ?? 0) > 0 ? 1 : 0])
                 }
                 if (navigated || tapped) && streaming {
                     if note == nil {

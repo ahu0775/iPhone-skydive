@@ -38,6 +38,25 @@ private struct ApprovalPage: Identifiable {
     let id = UUID()
 }
 
+@MainActor private struct TypingSelector: View {
+    let live: GlideLive
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:8) {
+            Picker("助手文字输入",selection:Binding(get:{ live.typingMode },set:{ live.setTypingMode($0) })) {
+                ForEach(PhoneTyping.allCases,id:\.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(live.typingMode == .background
+                 ? "共享时切到其他应用，助手优先整段粘贴，尽量不弹键盘。想自己打字，选「系统键盘」再点输入框。"
+                 : "按 iPhone 的方式显示键盘，方便手动输入。助手仍可输入文字。")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+    }
+}
+
 private struct ApprovalBrowser: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> SFSafariViewController {
@@ -668,6 +687,7 @@ struct GlideHome: View {
                     if live.speech.enabled { ReplyVolumeWarning() }
                     sessionControls
                     MicGainControl(live:live).padding(.horizontal,6)
+                    TypingSelector(live:live).padding(.horizontal,6)
                 } else {
                     Button {
                         if prioritizeVPNCheck { model.checkVPNReachability() }
@@ -1037,6 +1057,7 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section { MicGainControl(live:live) }
+                Section("助手文字输入") { TypingSelector(live:live) }
                 Section {
                     NavigationLink { PhoneReadiness(model:model,live:live,account:account) } label: {
                         settingLabel("一键授权与本机自检",icon:"checklist",color:.teal)

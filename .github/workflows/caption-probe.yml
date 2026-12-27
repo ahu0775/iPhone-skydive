@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for test in login spoken-replies sharing-attempt call-recovery native-callbacks diagnostics support-log; do
+          for test in login spoken-replies sharing-attempt call-recovery native-callbacks renderer diagnostics support-log; do
             echo "::group::$test"
             bash "Scripts/test-$test.sh" || { echo "::error::$test test failed"; failed=1; }
             echo "::endgroup::"

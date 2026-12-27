@@ -60,7 +60,7 @@ text = replace_once(text, 'ControlCommand::Keyboard(intent) =>', 'ControlCommand
 text = replace_once(text, '''    let mut keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
         universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;''',
-    '    let keyboard_service_id = None; // standalone phone: only discrete Indigo taps')
+    '    let keyboard_service_id = None; // never register a keyboard on the touch connection')
 text = replace_once(text, '''                let keyboard = hid.create_keyboard_service(&KeyboardServiceConfiguration::default()).await.ok()?;
                 tokio::time::sleep(Duration::from_millis(300)).await;
 ''', '')
@@ -105,4 +105,52 @@ text = replace_once(text, '''            let mut sink = HidKeyboardStateSink {
             }
             if let Some(key) = completion { key.released(); }
             Ok(())''')
+# The keyboard is an optional, separate lease. Pin its open future across
+# captures. Neither connecting nor repairing the touch service requests it.
+for name in ('keyboard-lease', 'call-keyboard'):
+    (src / (name.replace('-', '_') + '.rs')).write_bytes(
+        (Path(__file__).resolve().parents[1] / 'Patches' / (name + '.rs')).read_bytes())
+text += '\n#[path="keyboard_lease.rs"] mod keyboard_lease;\n#[path="call_keyboard.rs"] mod call_keyboard;\n'
+text = replace_once(text, '    let launches = new_launch_worker();', '''    let keyboard_owner = call_keyboard::Owner::attach();
+    let mut call_keys: Option<call_keyboard::Keyboard> = None;
+    let open_keys = |token| call_keyboard::open(token, launch_adapter.clone(), launch_handshake.clone());
+    let opening = open_keys(None);
+    tokio::pin!(opening);
+    let launches = new_launch_worker();''')
+text = replace_once(text, '                _ = &mut launches, if !input_suspended', '''                _ = call_keyboard::WAKE.notified(), if keyboard_owner.is_some() => {
+                    // Release without disturbing the touch surface, even while
+                    // suspended. Stop followed by start may coalesce into one wake.
+                    if !call_keys.as_ref().is_some_and(|k| k.active()) {
+                        call_keys = None;
+                        opening.set(open_keys(keyboard_owner.as_ref().and_then(|o| o.request())));
+                    }
+                    continue;
+                }
+                (token, opened) = &mut opening => {
+                    opening.set(open_keys(None));
+                    if keyboard_owner.as_ref().is_some_and(|o| o.complete(token, opened.is_some())) {
+                        call_keys = opened;
+                    }
+                    continue;
+                }
+                _ = &mut launches, if !input_suspended''')
+text = replace_once(text, '                    let delivery = async {\n                        match (touch.as_mut(), command) {',
+    '''                    if matches!(&command, ControlCommand::Keyboard(_, Some(k)) if !k.current()) { continue; }
+                    if matches!(&command, ControlCommand::Keyboard(KeyboardIntent::Tap { .. }, _)) {
+                        if let Some(keyboard) = call_keys.as_mut() {
+                            if !keyboard.active() { continue; }
+                            let mut keys = InputCleanupState::default();
+                            let write = handle_control_command(command, None, 0, &mut keyboard.client,
+                                Some(keyboard.service), &mut indigo_hid, &mut orientation, &mut keys);
+                            if !matches!(tokio::time::timeout(Duration::from_millis(850), write).await, Ok(Ok(()))) {
+                                // Closing this client releases any held key. Never
+                                // replay an ambiguous tap or tear down healthy touch.
+                                if let Some(owner) = &keyboard_owner { owner.fail(keyboard.token); }
+                                call_keys = None;
+                            }
+                            continue;
+                        }
+                    }
+                    let delivery = async {
+                        match (touch.as_mut(), command) {''')
 protocol.write_text(text)

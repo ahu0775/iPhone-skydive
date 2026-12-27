@@ -20,6 +20,11 @@ int32_t skydive_launch_ms(uint64_t request, bool service);
 void skydive_watch_launch(uint64_t request, void (*callback)(uint64_t));
 bool skydive_track_key(uint64_t request, void (*callback)(uint64_t, bool));
 void skydive_cancel_key(uint64_t request);
+void skydive_invalidate_keys(void);
+// Separate from touch. Status 0 expired, 1 opening, 2 ready, 3 unavailable.
+uint64_t skydive_keyboard_begin(void);
+int32_t skydive_keyboard_status(uint64_t token);
+void skydive_keyboard_end(uint64_t token);
 uint64_t skyphone_stage_text(const uint8_t *bytes, size_t length);
 
 // Authenticated phone transport only. 0 identify, 1 suspend services,

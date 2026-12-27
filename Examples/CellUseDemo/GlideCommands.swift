@@ -2,6 +2,19 @@
 import Foundation
 import CellUse
 
+enum PhoneTyping: String, CaseIterable, Sendable {
+    case background, system
+    private static let key = "skydive.phoneTyping.v1"
+    var title: String { self == .background ? "后台输入" : "系统键盘" }
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        defaults.string(forKey:key).flatMap(Self.init(rawValue:)) ?? .background
+    }
+    func save(to defaults: UserDefaults = .standard) { defaults.set(rawValue,forKey:Self.key) }
+    func usesKeyboard(sharing: Bool, outside: Bool) -> Bool {
+        self == .background && sharing && outside
+    }
+}
+
 // Only the live keyboard can paste. The supervised probe keeps its ASCII limit.
 enum LiveText {
     static func accepts(_ text: String) -> Bool {
@@ -12,6 +25,10 @@ enum LiveText {
 
     static func needsPaste(_ text: String) -> Bool {
         PhoneAction.typeText(text).inputValidationError != nil
+    }
+
+    static func preferPaste(_ text: String, mode: PhoneTyping) -> Bool {
+        needsPaste(text) || (mode == .background && text.utf8.count > 1)
     }
 }
 

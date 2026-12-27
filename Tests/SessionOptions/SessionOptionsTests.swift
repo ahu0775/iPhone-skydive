@@ -39,7 +39,7 @@ import Foundation
                     precondition(quickText.contains("文件夹") == !paired)
                     precondition(text.contains("computer.click") && text.contains("computer.text"))
                     for token in ["普通账号登录","[confirm]","付款或下单","不可恢复的删除","授予权限","账号安全变更",
-                                  "听本人回答","取消","enter","backspace"] {
+                                  "听本人回答","取消","enter","backspace","整段输入","不要逐字点击屏幕键盘","核对内容"] {
                         precondition(text.contains(token) && quickText.contains(token))
                         precondition(saved.template.contains(token))
                     }
@@ -80,7 +80,38 @@ import Foundation
         precondition(ServiceReview.requestsOwner(["type":"computer.click","requires_confirmation":true]))
         precondition(!ServiceReview.requestsOwner(["type":"computer.press","key":"enter"]))
         precondition(!ServiceReview.requestsOwner(["type":"computer.text","text":"确认"]))
-        print("132 default, custom prompts, explicit owner review, service rejection and fresh allow passed")
+        // A text command can outrun the first post-review frame by a few ms.
+        // Only this fresh single-use reference can wait for the matching frame.
+        let prior = UUID(), next = UUID()
+        func window(_ decision: SessionCheck = .allowed, before: UUID? = nil,
+                    start: Double = 10, reference: Int? = 7) -> ReviewedTyping<Int> {
+            var w = ReviewedTyping<Int>()
+            w.begin(reference:reference,scene:prior,at:start)
+            w.finish(decision,before:before ?? prior,after:next,at:10.211)
+            return w
+        }
+        for decision: SessionCheck in [.allowed,.completed,.unknown,.failed,.owner,.blocked] {
+            var w = window(decision)
+            let sample = w.take(plainText:true,scene:next,arrival:10.225,now:10.227)
+            precondition(sample == (decision == .allowed ? 7 : nil))
+            precondition(w.take(plainText:true,scene:next,arrival:10.250,now:10.260) == nil)
+        }
+        for var w in [window(before:UUID()),window(start:7),window(start:11),
+                      window(reference:nil),ReviewedTyping<Int>()] {
+            precondition(w.take(plainText:true,scene:next,arrival:10.225,now:10.3) == nil)
+        }
+        for (plain,scene,arrival,now) in [(false,next,10.225,10.3),(true,prior,10.225,10.3),
+                                           (true,next,10.210,10.3),(true,next,11.1,11.2),
+                                           (true,next,10.225,12.0)] {
+            var w = window()
+            precondition(w.take(plainText:plain,scene:scene,arrival:arrival,now:now) == nil)
+            precondition(w.take(plainText:true,scene:next,arrival:10.30,now:10.31) == nil)
+        }
+        var duplicateCheck = window()
+        duplicateCheck.finish(.allowed,before:next,after:next,at:10.222)
+        precondition(duplicateCheck.take(plainText:true,scene:next,arrival:10.225,now:10.227) == nil)
+        print("Reviewed typing: single pass at +14ms, expired, switched, refused and duplicate checks passed")
+        print("133 default, custom prompts, explicit owner review, service rejection and fresh allow passed")
         var typed = TypedInstruction()
         typed.set("  打开计算器  ")
         let packet = typed.take()

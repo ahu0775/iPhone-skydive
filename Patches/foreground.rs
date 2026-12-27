@@ -78,9 +78,8 @@ async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut Rs
     Ok(())
 }
 
-// The PNG phone control path must not register a persistent virtual
-// keyboard. iOS can otherwise hide the owner's on-screen keyboard even
-// when the assistant has never typed. Keep the authenticated input channel.
+// System keyboard mode and paste/shift chords use discrete presses. The
+// optional sharing-only keyboard has its own connection and lifetime.
 #[path = "phone_keys.rs"]
 mod phone_keys;
 

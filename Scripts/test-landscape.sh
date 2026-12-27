@@ -87,7 +87,7 @@ for (key,usage,modifiers) in inputs {
         precondition(translated.usage == usage && translated.modifiers.rawValue == modifiers && translated.phase == phase)
     }
 }
-print("132 native phone keyboard mapping and release edges passed")
+print("133 native phone keyboard mapping and release edges passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -lDeviceHubCore -Xlinker -rpath -Xlinker "$tmp" \
     "$core/../DeviceHubTransport/NativeKeyboardMap.swift" Examples/CellUseDemo/{GlideCommands,PhoneKeys}.swift "$tmp/main.swift" -o "$tmp/phone-keys"

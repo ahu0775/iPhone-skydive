@@ -1,5 +1,5 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
-// Phone control sends complete taps, never attaching a hardware keyboard.
+// Discrete Indigo taps do not require an attached hardware keyboard.
 // A failed write may still have reached the device. Release every attempted
 // key and modifier before reporting failure, and do not replay input.
 pub(super) trait EdgeSink {

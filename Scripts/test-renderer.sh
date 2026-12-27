@@ -64,6 +64,14 @@ import Foundation
         precondition(stale?.duplicate == false)
         let lift = t+1
         let baseline = await renderer.prepare(picture(false,row:30),time:lift,compareWith:nil)!
+        let same = await renderer.prepare(picture(false,row:30),time:lift+0.1,compareWith:nil)!
+        let otherPage = await renderer.prepare(picture(false,row:50),time:lift+0.2,compareWith:nil)!
+        precondition(same.sample.matchesReviewedInput(baseline.sample))
+        precondition(!otherPage.sample.matchesReviewedInput(baseline.sample))
+        precondition(!ScreenSample().matchesReviewedInput(baseline.sample))
+        precondition(!baseline.sample.matchesReviewedInput(ScreenSample()))
+        precondition(!first!.sample.matchesReviewedInput(first!.sample))
+        print("Reviewed input: new matching screen, switched, empty and blank screens passed")
         var list = ScreenConfirmation(before:baseline.sample,kind:.scroll)
         for x in [30,35] {
             let frame = await renderer.prepare(picture(false,row:30,spinner:x),time:lift+Double(x),compareWith:nil)!

@@ -9,7 +9,7 @@ swiftc -swift-version 6 -parse-as-library "${model[@]}" Tests/Captions/CaptionTe
 "$tmp/check"
 xcrun --sdk iphoneos swiftc -swift-version 6 -typecheck -target arm64-apple-ios27.0 \
   -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "${model[@]}" Examples/CellUseDemo/CallCaptions.swift
-echo "132 AVKit call view: iPhoneOS SDK typecheck passed"
+echo "133 AVKit call view: iPhoneOS SDK typecheck passed"
 if [[ "${SKYDIVE_CAPTION_PROBE:-0}" == 1 ]]; then
   python3 Scripts/test-caption-simulator.py "$tmp"
 fi
