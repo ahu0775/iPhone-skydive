@@ -11,11 +11,12 @@ cat > "$tmp/check.c" <<'C'
 #include "bridge.h"
 static void completion(uint64_t token, bool success) { (void)token; (void)success; }
 int main(void) {
-    uint64_t token = skydive_keyboard_begin();
-    int32_t status = skydive_keyboard_status(token);
+    const uint8_t sample[] = { 65, 66 };
+    uint64_t token = skyphone_stage_text(sample, sizeof(sample));
+    int32_t status = skydive_launch_poll(token, false);
     if (skydive_track_key(token, completion)) skydive_cancel_key(token);
     skydive_invalidate_keys();
-    skydive_keyboard_end(token);
+    (void)skydive_launch_poll(token, true);
     return status;
 }
 C

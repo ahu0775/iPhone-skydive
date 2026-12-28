@@ -49,31 +49,13 @@ func testClickDiagnostics() throws {
 try testClickDiagnostics()
 try check(#"{"type":"computer.text","text":"Café 🌍 東京"}"#,.typeText("Café 🌍 東京"))
 try check(#"{"type":"computer.press","character":"👩🏽‍💻"}"#,.typeText("👩🏽‍💻"))
-precondition(!LiveText.needsPaste(String(repeating:"a",count:32)))
-precondition(LiveText.needsPaste(String(repeating:"a",count:33)))
-func checkTypingMode() {
-    let name = "TypingTests." + UUID().uuidString
-    let prefs = UserDefaults(suiteName:name)!
-    defer { prefs.removePersistentDomain(forName:name) }
-    precondition(PhoneTyping.load(from:prefs) == .background)
-    for mode in PhoneTyping.allCases {
-        mode.save(to:prefs)
-        precondition(PhoneTyping.load(from:prefs) == mode)
-        for outside in [true,false] {
-            for sharing in [true,false] {
-                precondition(mode.usesKeyboard(sharing:sharing,outside:outside) ==
-                    (mode == .background && sharing && outside))
-            }
-        }
-        precondition(LiveText.preferPaste("form",mode:mode) == (mode == .background))
-        precondition(!LiveText.preferPaste("a",mode:mode))
-        precondition(LiveText.preferPaste("汉",mode:mode))
-        precondition(LiveText.preferPaste("🪂",mode:mode))
-        precondition(LiveText.preferPaste(String(repeating:"a",count:33),mode:mode))
-    }
+for value in ["1","7","中","🪂","Café","空 格，符号！","abc","ab",String(repeating:"9",count:4096)] {
+    let action = try cursor.decode(["type":"computer.text","text":value])
+    precondition(action == .typeText(value))
 }
-checkTypingMode()
-print("Typing preference, live sharing boundaries and whole text routing passed")
+try check(#"{"type":"computer.press","key":"space"}"#,.typeText(" "))
+try check(#"{"type":"computer.hotkey","keys":["space"]}"#,.typeText(" "))
+print("134 whole text routing for one character, spaces, Unicode and 4096 bytes passed")
 precondition(LiveText.accepts(String(repeating:"🍎",count:1024)))
 for invalid in ["", "a\0b", "a\rb", "a\tb", "a\u{2028}b", String(repeating:"🍎",count:1025)] {
     rejected(["type":"computer.text","text":invalid])
@@ -177,7 +159,7 @@ for (value, expected) in [("ENTER",LiveKey.enter),("return",.enter),("NumpadEnte
     precondition(LiveKey.parse(input) == expected && !GlideCursor.permitsCommand(input,outsideApp:false))
     precondition(GlideCursor.permitsCommand(input,outsideApp:true))
     precondition(LiveKey.parse(["type":"computer.hotkey","keys":[value]]) == expected)
-    rejected(input)
+    if expected != .space { rejected(input) }
 }
 precondition(LiveKey.parse(["type":"computer.press","key":"return","character":"\r"]) == .enter)
 precondition(LiveKey.parse(["type":"computer.press","key":"ENTER","character":""]) == .enter)
@@ -200,7 +182,7 @@ for input: [String:Any] in [
 try check(#"{"type":"computer.press","key":"a"}"#,.typeText("a"))
 try check(#"{"type":"computer.text","text":"测试账户"}"#,.typeText("测试账户"))
 precondition(LiveKey.parse(["type":"computer.text","text":"enter"]) == nil)
-print("133 form input, named keys, conflicting fields and unsupported chords passed")
+print("134 form input, named keys, conflicting fields and unsupported chords passed")
 rejected(["type":"computer.click","button":"right"])
 func state(_ background:Bool, _ input:Bool, _ frame:Bool, device:Bool = true, channel:Bool = true) -> GlideControlState {
     GlideControlState.evaluate(sameDevice:device,channelOpen:channel,background:background,inputReady:input,freshFrame:frame)
@@ -294,12 +276,14 @@ try await PhoneInputDelivery.deliver(.typeText(String(repeating:"x",count:32)),
     },sleep:{ _ in fatalError("Unexpected delay") })
 precondition(keysSent == 32 && !GlideControlState.captureIsFresh(published,now:typingNow))
 precondition(!GlideControlState.captureIsFresh(capture,now:typingNow+1.6))
-// A single arithmetic text command must preserve repeated digits and operators
-// without a paste, implicit submission or per-key wait after a confirmed release.
+// Sharing hands whole commands to the clipboard. These lower-level key
+// checks cover the separate, explicitly initiated local self-test.
 let expression = "99*99"
-for digits in ["57","51","94","48","0011"] { precondition(!LiveText.needsPaste(digits)) }
-try check(#"{"type":"computer.text","text":"99*99"}"#, .typeText(expression))
-precondition(!LiveText.needsPaste(expression))
+for digits in ["57","51","94","48","0011"] {
+    let action = try cursor.decode(["type":"computer.text","text":digits])
+    precondition(action == .typeText(digits))
+}
+try check(#"{"type":"computer.text","text":"99*99"}"#,.typeText(expression))
 var typed = ""
 try await PhoneInputDelivery.deliver(.typeText(expression), acknowledgesKeyRelease:true,
     contextIsValid:{ true }, send:{ event in

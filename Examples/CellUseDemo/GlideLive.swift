@@ -50,6 +50,17 @@ private struct IncomingFeedback: Sendable {
 private final class Events: NSObject, RTCDataChannelDelegate {
     let stream: AsyncStream<IncomingEvent>
     let feedbackStream: AsyncStream<IncomingFeedback>
+    private let overflowLock = NSLock()
+    private var overflowAt: Double?
+    private func overloaded(at arrival: Double) {
+        overflowLock.withLock { overflowAt = arrival }
+    }
+    func takeOverflow() -> Double? {
+        overflowLock.withLock {
+            defer { overflowAt = nil }
+            return overflowAt
+        }
+    }
     private let sink: AsyncStream<IncomingEvent>.Continuation
     private let feedbackSink: AsyncStream<IncomingFeedback>.Continuation
     override init() {
@@ -69,12 +80,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             if case .ignore = fast { return }
             if case .dropped = feedbackSink.yield(IncomingFeedback(feedback:fast,arrival:arrival)) {
                 if case .inkBatch = fast {
-                    if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { sink.finish() }
+                    if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { overloaded(at:arrival) }
                 }
             }
             return
         }
-        if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { sink.finish() }
+        if case .dropped = sink.yield(IncomingEvent(data:buffer.data,arrival:arrival)) { overloaded(at:arrival) }
     }
     func finish() {
         sink.finish()
@@ -370,7 +381,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     /// The initial handoff is a local choice made by the owner before screen consent.
     /// Never repeat it on recovery, pause or a later foreground transition.
     private func afterPublishedFrame(_ model: ProbeModel) async {
-        guard streaming, !checking, !actionInFlight, let device, model.session?.id == device.id,
+        guard streaming, !checking, !actionInFlight, !readingPaste, let device, model.session?.id == device.id,
               model.inputReady, displayCapture?.usable == true else { return }
         if initialNavigation {
             // Give the requested window a bounded chance to start before
@@ -431,6 +442,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var microphone: RTCAudioTrack?
     private var contactTimeout: Task<Void,Never>?
     private var actionInFlight = false
+    @ObservationIgnored private var typing = TypingHistory()
+    @ObservationIgnored private var readingPaste = false
+    @ObservationIgnored private var pasteFrame: CGImage?
     private var publishedSample = ScreenSample()
     private var dragReference: ScreenSample?
     private var confirmation: ScreenConfirmation?
@@ -476,32 +490,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
     private var otherAudio = false
     var streaming: Bool { connected && armed && !audioInterrupted }
 
-    private(set) var typingMode = PhoneTyping.load()
-    @ObservationIgnored private let callKeyboard = CallKeyboard()
-    @ObservationIgnored private var keyboardPhase = CallKeyboard.Phase.off
-
-    func setTypingMode(_ mode: PhoneTyping) {
-        guard mode != typingMode else { return }
-        typingMode = mode
-        mode.save()
-        syncKeyboard()
-        if streaming { requireNewFrame() }
-    }
-
-    private func syncKeyboard() {
+    private func cancelQueuedKeys() {
         reviewedTyping = ReviewedTyping()
+        typing = TypingHistory()
+        pasteFrame = nil
+        readingPaste = false
         skydive_invalidate_keys()
-        callKeyboard.update(typingMode,sharing:streaming,outside:leftApp,now:ProcessInfo.processInfo.systemUptime)
-        _ = keyboardSettled()
-    }
-
-    private func keyboardSettled() -> Bool {
-        let next = callKeyboard.phase(now:ProcessInfo.processInfo.systemUptime)
-        if keyboardPhase != next {
-            keyboardPhase = next
-            SupportTrace.log(.touch,"共享键盘状态变化",.info,[.state:Int(next.rawValue)])
-        }
-        return next != .opening
     }
 
     private(set) var micPercent = MicInput.load()
@@ -530,7 +524,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             cancelText()
             initialNavigation = false
             audioInterrupted = true
-            syncKeyboard()
+            cancelQueuedKeys()
             captions.end()
             diagnostics.interruption()
             requireNewFrame()
@@ -555,7 +549,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 try Self.activateAudio()
                 guard capture?.startCapture() == true else { audioFailed(); return }
             } catch { audioFailed(); return }
-            syncKeyboard()
+            cancelQueuedKeys()
             requireNewFrame()
             microphone?.isEnabled = !micMuted
             speech.begin()
@@ -586,7 +580,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         needsUnmute = false
         paused = false
         armed = true
-        syncKeyboard()
+        cancelQueuedKeys()
         shareAfter = Date()
         frameTime = .distantPast
         do {
@@ -711,12 +705,15 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     if !quietInput {
                         audioReady = false
                         quietInput = true
-                        message = "请关闭 Skydive，用“语音备忘录”试录。如果也没有声音，请重启 iPhone。"
+                        message = "当前没收到声音，通话仍在。请检查麦克风和输入音量。"
                     }
                 case .noVideo:
-                    connection.stage = .videoStream
-                    stop("屏幕画面未能发送。请重新开始会话。", .connectionFailed)
-                    return
+                    SupportTrace.log(.capture,"等待视频恢复，保持通话",.warning)
+                    if !actionInFlight && !readingPaste && feedback.pending == nil {
+                        requireNewFrame()
+                    }
+                    frameModel?.liveFrameSignal?.yield(())
+                    message = "正在等待屏幕画面，通话仍在。"
                 case .restart:
                     audioReady = false
                     quietInput = false
@@ -793,7 +790,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         requestedApp = nil
         audioInterrupted = false
         armed = false
-        syncKeyboard()
+        cancelQueuedKeys()
         speech.finish()
         launcher.cancelLaunch()
         transition = UUID()
@@ -823,7 +820,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         if !value { cancelText() }
         waitingSince = nil
         leftApp = value
-        syncKeyboard()
+        cancelQueuedKeys()
         activity.setBackgrounded(value)
         guard connected else {
             if awaitingPicker { return }
@@ -850,7 +847,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         displayCapture = nil
         displayCaptureFrame = nil
         armed = false
-        syncKeyboard()
+        cancelQueuedKeys()
         speech.finish()
         launcher.cancelLaunch()
         if let audioObserver { NotificationCenter.default.removeObserver(audioObserver) }
@@ -1125,7 +1122,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             return true
         }, failed: { [weak self] in
             SupportTrace.log(.receipt,"回执队列或数据通道发送失败",.error)
-            self?.stop("无法确认收到指令。", .replyFailed)
+            guard let self, self.connected else { return }
+            self.message = "操作结果暂未送达，通话仍在。"
+            if !self.actionInFlight && !self.readingPaste { self.requireNewFrame() }
         })
         SupportTrace.log(.session,"实时通道就绪",.info,[.elapsedMs:SupportTrace.since(origin)])
         diagnostics.connected()
@@ -1223,9 +1222,6 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     }
                     frameTime = .distantPast
                 case .ready:
-                    // Publish actionable frames only after the input mode has
-                    // settled. If registration fails the discrete path remains.
-                    guard keyboardSettled() else { continue }
                     guard let f = frame, f.metadata.receivedAt > processed else { continue }
                     let stamp = f.metadata.receivedAt
                     let prior = sampled
@@ -1234,7 +1230,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     // Exclude the screenshot already in flight at a sharing boundary.
                     guard prior > shareAfter || feedback.pending != nil else { continue }
                     guard !actionInFlight, feedback.canSample(previous:prior,frame:stamp) else { continue }
-                    let urgent = feedback.pending != nil || touching || frameTime <= max(lastAction,shareAfter)
+                    let urgent = readingPaste || feedback.pending != nil || touching || frameTime <= max(lastAction,shareAfter)
                     guard pacing.shouldRender(stamp,urgent:urgent) else { continue }
                     let started = ProcessInfo.processInfo.systemUptime
                     let before = transition
@@ -1273,6 +1269,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     processed = stamp
                     diagnostics.render(since:started,skipped:false)
                     publishedSample = result.sample
+                    if readingPaste { pasteFrame = f.image }
                     let rtc = RTCVideoFrame(buffer:RTCCVPixelBuffer(pixelBuffer:pixel),rotation:._0,
                         timeStampNs:Int64(ProcessInfo.processInfo.systemUptime*1e9))
                     source.capturer(capturer,didCapture:rtc)
@@ -1296,8 +1293,16 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 self.receiveFastFeedback(item.feedback,arrival:item.arrival)
             }
         }
+        var discardThrough = -Double.infinity
         for await bytes in listener.stream {
             try Task.checkCancellation()
+            if let lost = listener.takeOverflow() {
+                // We cannot know whether a lost event contained a refusal.
+                // Discard stale controls and wait for an explicit fresh allow.
+                discardThrough = lost
+                suspendForService("指令过多，通话仍在，操作等待服务重新确认。")
+            }
+            if bytes.arrival <= discardThrough { continue }
             guard lease === inputLease, lease.begin() else { throw CancellationError() }
             defer { lease.complete() }
             try await receive(bytes.data,model,arrival:bytes.arrival)
@@ -1411,6 +1416,42 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         return fields
     }
 
+    // Only inspect frames actually published after key-up. The render pump
+    // stays live while Vision works on a separate actor. Start no second
+    // write, even if the system takes time to ask for paste permission.
+    private func observePaste(_ text: String, before: CGImage, reference: ScreenSample, serial: Int,
+                              valid: () -> Bool) async throws -> Bool {
+        let session = generation
+        readingPaste = true
+        pasteFrame = nil
+        defer {
+            if generation == session { readingPaste = false; pasteFrame = nil }
+        }
+        let deadline = ContinuousClock.now.advanced(by:.milliseconds(1950))
+        let reader = TypingReader()
+        var observation = TypingObservation(sent:lastAction)
+        var seen = lastAction
+        var changed = false
+        var confirmed = false
+        while valid(), readingPaste, ContinuousClock.now < deadline, observation.attempts < 3 {
+            try await frameGate.wait(until:deadline) { valid() && readingPaste && frameTime <= seen }
+            try Task.checkCancellation()
+            guard valid(), readingPaste, frameTime > seen, let image = pasteFrame else { break }
+            seen = frameTime
+            let delta = publishedSample.changed(from:reference)
+            if (delta ?? 0) > 0 { changed = true }
+            guard observation.inspect(seen,changed:delta) else { continue }
+            let found = await reader.confirms(text,before:before,after:image,target:typing.target)
+            try Task.checkCancellation()
+            guard valid(), readingPaste else { break }
+            if found { confirmed = true; break }
+        }
+        SupportTrace.log(.capture,"后台输入核对",confirmed ? .info : .warning,
+                         [.command:serial,.fresh:seen > observation.sent ? 1 : 0,.changed:changed ? 1 : 0,
+                          .attempt:observation.attempts,.confirmed:confirmed ? 1 : 0])
+        return confirmed
+    }
+
     private func presentServiceRequest() {
         cancelText()
         initialNavigation = false
@@ -1420,9 +1461,23 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         display(SessionNote(.help,"请确认 · 服务要求核对本次操作，请先听取具体事项。可说「取消」。"))
     }
 
+    private func suspendForService(_ reason: String) {
+        _ = serviceReview.finish(.blocked)
+        checking = true
+        cancelText()
+        cancelQueuedKeys()
+        initialNavigation = false
+        requireNewFrame()
+        message = reason
+        display(SessionNote(.help,reason))
+    }
+
     private func receive(_ bytes: Data, _ model: ProbeModel, arrival: Double) async throws {
         failure = .invalidEvent
-        guard let event = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] else { return }
+        guard let event = try? JSONSerialization.jsonObject(with:bytes) as? [String:Any] else {
+            SupportTrace.log(.command,"已忽略无法解析的消息，通话继续",.warning)
+            return
+        }
         if let progress = SessionNote.label(event) {
             if !checking, arrival >= acceptingNotesSince { display(progress,arrival:arrival) }
             else { SupportTrace.log(.reply,"未显示进度更新",.info,[.safetyCheck:checking ? 1 : 0,.arrivalOK:arrival >= acceptingNotesSince ? 1 : 0]) }
@@ -1453,8 +1508,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             switch decision {
             case .blocked:
                 SupportTrace.log(.command,"服务明确阻止操作",.warning,[.command:traceOrdinal])
-                failure = .safetyBlocked
-                throw GlideError("OpenAI 已阻止此操作。")
+                suspendForService("服务已阻止此操作，仍可通话。")
             case .owner:
                 checking = true
                 presentServiceRequest()
@@ -1470,6 +1524,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         case "error":
             diagnostics.serviceError(event,arrival:arrival)
             SupportTrace.log(.session,"服务端返回错误",.error,[.command:traceOrdinal],tags:[diagnostics.lastServiceCode])
+            if callRecovery.actionRefused(event) {
+                suspendForService("服务已拒绝此操作，仍可通话。")
+                return
+            }
             if callRecovery.recover(event, checkingSafety: checking) {
                 SupportTrace.log(.session,"尝试恢复会话，保留回执且不重放")
                 cancelText()
@@ -1507,6 +1565,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             return ServiceReview.requestsOwner(body) || ServiceReview.requestsOwner($0)
         }
         SupportTrace.log(.command,"收到指令批次",.info,[.batchCount:updates.count,.queueMs:SupportTrace.since(arrival)])
+        var uncertainWrite = false
         var batchReply: SessionNote?
         func flushReply() {
             guard let reply = batchReply else { return }
@@ -1519,7 +1578,10 @@ private final class Events: NSObject, RTCDataChannelDelegate {
         for (index,item) in updates.enumerated() {
             try Task.checkCancellation()
             guard let id = item["command_id"] as? String, !id.isEmpty,
-                  let body = item["command"] as? [String:Any] else { throw GlideError("指令无效。") }
+                  let body = item["command"] as? [String:Any] else {
+                SupportTrace.log(.command,"已跳过格式不完整的指令",.warning)
+                continue
+            }
             if let result = receipts[id] {
                 SupportTrace.log(.receipt,"重复指令，返回原回执，不再执行",.warning,[.command:traceReceipts[id] ?? 0])
                 replies?.append(result)
@@ -1585,11 +1647,13 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             defer {
                 if Task.isCancelled { SupportTrace.log(.command,"指令处理任务被取消",.warning,[.command:serial],tags:[actionKind]) }
             }
-            if kind == "computer.hangup" {
+            let hangup = kind == "computer.hangup"
+            if hangup && CallRecovery.permitsHangup(count:updates.count,hasQuestion:hasQuestion,
+                streaming:streaming,muted:micMuted,fresh:arrival >= acceptingNotesSince) {
                 diagnostics.record(actionKind,.ended,since:began)
                 stop("语音助手已结束通话。", .hangup); return
             }
-            if hasQuestion {
+            if hasQuestion || hangup {
                 // Delivery of a prompt is not acceptance. Retain a negative
                 // receipt so retries cannot repeat the action after a reply.
                 if streaming, arrival >= acceptingNotesSince,
@@ -1621,6 +1685,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             var receipt: [String:Any] = ["command_id":id,"status":"succeeded"]
             do {
                 let current = transition
+                guard !checking, !serviceReview.blocked else {
+                    issue = .safetyCheck
+                    throw GlideError("等待服务确认。")
+                }
+                guard !uncertainWrite else { throw GlideError("请先核对上一条文字。") }
                 guard streaming, !actionInFlight, leftApp == model.backgrounded,
                       launch != nil || GlideCursor.permitsCommand(body, outsideApp:leftApp) else { throw GlideError("屏幕控制已暂停。") }
                 guard arrival >= inputSince || checkedScreen != nil, feedback.accepts(arrival:arrival,kind:kind) else {
@@ -1660,6 +1729,12 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                 } else if kind == "computer.inspect" {
                     // Frames are sent continuously by the capture task.
                 } else if let events = try cursor.contact(body) {
+                    if let event = events.first, case .touch(_,let y,.began) = event,
+                       reference.keyboard?.contains(y) == true {
+                        issue = .unreadable
+                        display(SessionNote(.help,"屏幕键盘留给你使用，助手只在后台整段输入。"))
+                        throw GlideError("已跳过屏幕键盘。")
+                    }
                     issue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, leftApp, model.backgrounded, let device, model.inputReady,
                           model.session?.id == device.id, model.latestFrame.map(valid) == true else {
@@ -1769,7 +1844,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     shareAfter = lastAction
                     frameTime = .distantPast
                     cursor = GlideCursor(width:cursor.width,height:cursor.height)
-                } else if let key = LiveKey.parse(body) {
+                } else if let key = LiveKey.parse(body), key != .space {
+                    guard key != .enter || typing.canSubmit else {
+                        issue = .unreadable
+                        throw GlideError("还未确认文字写入，未发送回车。")
+                    }
                     issue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, !touching, leftApp, model.backgrounded, model.inputReady,
                           let device, model.session?.id == device.id,
@@ -1786,6 +1865,7 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     }
                     try Task.checkCancellation()
                     guard transition == current, streaming else { throw GlideError("画面已切换。") }
+                    if key == .tab || key == .previousField || key == .escape { typing.refocused(at:nil) }
                     inputs += 1
                     lastAction = Date()
                 } else if let action = try cursor.decode(body,onClickRejected:{ reason in
@@ -1794,9 +1874,20 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     issue = checking ? .safetyCheck : .inputUnavailable
                     guard !checking, let device, frameTime > lastAction,
                           GlideControlState.captureIsFresh(frameTime,now:Date()) else { throw GlideError("无法输入。") }
-                    if case let .tap(x,y) = action { tapped = true; tapPoint = CGPoint(x:x,y:y) }
+                    if case let .tap(x,y) = action {
+                        guard reference.keyboard?.contains(y) != true else {
+                            issue = .unreadable
+                            display(SessionNote(.help,"屏幕键盘留给你使用，助手只在后台整段输入。"))
+                            throw GlideError("已跳过屏幕键盘。")
+                        }
+                        tapped = true; tapPoint = CGPoint(x:x,y:y)
+                    }
                     issue = .deliveryFailed
                     if case let .swipe(x,y,endX,endY,_) = action {
+                        if reference.keyboard?.contains(y) == true, hypot(endX-x,endY-y) < 0.04 {
+                            issue = .unreadable
+                            throw GlideError("已跳过屏幕键盘。")
+                        }
                         navigated = true
                         if kind == "computer.scroll" {
                             let distance = abs(endY-y)
@@ -1808,8 +1899,9 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                         verticalScroll = kind != "computer.hotkey" && abs(endY-y) > abs(endX-x)
                     }
                     // Keep partial gestures and text out of the next actionable view.
+                    let actionSession = generation
                     actionInFlight = true
-                    defer { actionInFlight = false }
+                    defer { if generation == actionSession { actionInFlight = false } }
                     let contextIsValid = { @MainActor in
                         self.transition == current && self.streaming && !self.checking && self.leftApp && model.backgrounded && model.inputReady &&
                         // Publication is frozen until delivery completes. Validate the
@@ -1819,59 +1911,71 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     deliveryStarted = true
                     SupportTrace.log(.touch,"进入输入传递阶段",.info,[.command:serial,
                         .elapsedMs:SupportTrace.since(began),.ready:contextIsValid() ? 1 : 0],tags:[actionKind])
-                    let direct = { @MainActor in
-                        if case .typeText = action {
-                            SupportTrace.log(.touch,"直接传递文本按键",.info,[.command:serial])
-                        }
-                        try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",acknowledgesKeyRelease:true,contextIsValid:contextIsValid,send:{ event in
-                            let command = try geometry.command(for:event)
-                            if case .tap = event {
-                                SupportTrace.log(.touch,"调用设备触控接口",.info,[.command:serial,.elapsedMs:SupportTrace.since(began)])
-                            }
-                            if case .character = event {
-                                try await KeyRelease.send { try await device.command(command) }
-                            } else {
-                                try await device.command(command)
-                            }
-                            if case .tap = event {
-                                SupportTrace.log(.touch,"设备触控接口已返回",.info,[.command:serial,.elapsedMs:SupportTrace.since(began)])
-                            }
-                        })
-                    }
                     if case let .typeText(text) = action {
-                        guard contextIsValid(), !touching, keyboardSettled() else { throw GlideError("屏幕画面已变化。") }
-                        try await PairedLauncher.sendText(text,mode:typingMode,paste:{
-                            guard contextIsValid() else { throw GlideError("屏幕画面已变化。") }
-                            SupportTrace.log(.touch,"整段传递文本",.info,[.command:serial])
-                            try await KeyRelease.send {
-                                try await device.command(.keyTap(.character("v"), modifiers: [.command]))
+                        let session = generation
+                        guard contextIsValid(), !touching, let prior = model.latestFrame else {
+                            throw GlideError("输入画面已变化。")
+                        }
+                        guard typing.permits(text) else {
+                            issue = .unreadable
+                            uncertainWrite = true
+                            display(SessionNote(.help,"上次文字尚未确认，请核对输入框。没有重复粘贴。"))
+                            throw GlideError("没有重复粘贴。")
+                        }
+                        do {
+                            try await PairedLauncher.withStagedText(text) {
+                                guard contextIsValid(), generation == session else { throw GlideError("画面已变化。") }
+                                SupportTrace.log(.touch,"后台整段粘贴",.info,[.command:serial])
+                                // A transport failure after this point is ambiguous.
+                                typing.attempted(text)
+                                try await KeyRelease.send {
+                                    try await device.command(.keyTap(.character("v"),modifiers:[.command]))
+                                }
+                                try Task.checkCancellation()
+                                guard contextIsValid(), generation == session else { throw GlideError("画面已变化。") }
+                                inputs += 1
+                                lastAction = Date()
+                                actionInFlight = false
+                                issue = .unreadable
+                                sentText = try await observePaste(text,before:prior.image,reference:reference,
+                                                               serial:serial,valid:contextIsValid)
+                                guard sentText, contextIsValid() else { throw GlideError("未能确认写入。") }
+                                typing.confirmed()
                             }
-                        },direct:direct)
-                        sentText = true
+                        } catch {
+                            uncertainWrite = true
+                            if generation == session, streaming, !Task.isCancelled, !checking {
+                                let hint = error is PairedLauncher.PasteError
+                                    ? "暂时无法准备剪贴板，未按字母补打。通话继续。"
+                                    : "未确认文字写入。请看输入框或系统粘贴提示，没有重复输入。"
+                                display(SessionNote(.help,hint))
+                            }
+                            throw error
+                        }
                     } else {
-                        try await direct()
+                        try await PhoneInputDelivery.deliver(action,settleVertical:kind != "computer.hotkey",
+                            acknowledgesKeyRelease:true,contextIsValid:contextIsValid,send:{ event in
+                                // A cancelled gesture still needs its best-effort release.
+                                if case .character = event { throw GlideError("助手仅使用整段粘贴。") }
+                                let command = try geometry.command(for:event)
+                                if case .tap = event {
+                                    SupportTrace.log(.touch,"调用设备触控接口",.info,[.command:serial,.elapsedMs:SupportTrace.since(began)])
+                                }
+                                try await device.command(command)
+                                if case .tap = event {
+                                    SupportTrace.log(.touch,"设备触控接口已返回",.info,[.command:serial,.elapsedMs:SupportTrace.since(began)])
+                                }
+                            })
+                        try Task.checkCancellation()
+                        inputs += 1; lastAction = Date()
                     }
-                    try Task.checkCancellation()
-                    inputs += 1; lastAction = Date()
                 }
                 try Task.checkCancellation()
-                if inputs > before {
+                if inputs > before && !sentText {
                     SupportTrace.log(.touch,"输入传递完成，尚未确认画面",.info,[.command:serial,.elapsedMs:SupportTrace.since(began)],tags:[actionKind])
                 }
                 if inputs > before && streaming {
                     if note?.kind == .help || note?.kind == .done { display(nil) }
-                }
-                if sentText && streaming {
-                    // Give the service a post-write frame before it plans the
-                    // next step. Pixel changes do not prove the actual string.
-                    let sentAt = lastAction
-                    try await frameGate.wait(until:ContinuousClock.now.advanced(by:.milliseconds(900))) {
-                        streaming && transition == current && frameTime <= sentAt
-                    }
-                    let fresh = streaming && transition == current && frameTime > sentAt
-                    let changed = fresh ? publishedSample.changed(from:reference) : nil
-                    SupportTrace.log(.capture,"文字传递后检查画面",.info,
-                        [.command:serial,.fresh:fresh ? 1 : 0,.changed:(changed ?? 0) > 0 ? 1 : 0])
                 }
                 if (navigated || tapped) && streaming {
                     if note == nil {
@@ -1920,13 +2024,14 @@ private final class Events: NSObject, RTCDataChannelDelegate {
                     // Delivery alone does not prove the previous problem cleared.
                     lastHelp = nil
                     recovery = ScreenRecovery()
+                    typing.refocused(at:tapped ? tapPoint?.y : nil)
                     screenDelay = Date().timeIntervalSince(sentAt)
                     SupportTrace.log(.capture,"操作后画面确认通过",.info,[.command:serial,.skipped:traceCaptureWait,.elapsedMs:SupportTrace.ms(screenDelay ?? 0)])
                 }
                 let outcome: GlideReport.Result = unconfirmed ? .deliveryFailed : (inputs > before ? .accepted : .processed)
                 SupportTrace.log(.command,"指令处理完成",unconfirmed ? .warning : .info,
                     [.command:serial,.elapsedMs:SupportTrace.since(began),.sent:inputs > before ? 1 : 0,
-                     .confirmed:screenDelay == nil ? 0 : 1],tags:[actionKind,outcome])
+                     .confirmed:sentText || screenDelay != nil ? 1 : 0],tags:[actionKind,outcome])
                 diagnostics.record(actionKind,outcome,since:began,arrival:arrival,scroll:scrollStep,
                                    link:linkPath,pickupMs:pickupMs,serviceMs:serviceMs)
                 if let screenDelay {

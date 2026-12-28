@@ -2,20 +2,7 @@
 import Foundation
 import CellUse
 
-enum PhoneTyping: String, CaseIterable, Sendable {
-    case background, system
-    private static let key = "skydive.phoneTyping.v1"
-    var title: String { self == .background ? "后台输入" : "系统键盘" }
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        defaults.string(forKey:key).flatMap(Self.init(rawValue:)) ?? .background
-    }
-    func save(to defaults: UserDefaults = .standard) { defaults.set(rawValue,forKey:Self.key) }
-    func usesKeyboard(sharing: Bool, outside: Bool) -> Bool {
-        self == .background && sharing && outside
-    }
-}
-
-// Only the live keyboard can paste. The supervised probe keeps its ASCII limit.
+// Shared text has a single background paste path, including one character.
 enum LiveText {
     static func accepts(_ text: String) -> Bool {
         (1...4096).contains(text.utf8.count) &&
@@ -23,13 +10,6 @@ enum LiveText {
             $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator }
     }
 
-    static func needsPaste(_ text: String) -> Bool {
-        PhoneAction.typeText(text).inputValidationError != nil
-    }
-
-    static func preferPaste(_ text: String, mode: PhoneTyping) -> Bool {
-        needsPaste(text) || (mode == .background && text.utf8.count > 1)
-    }
 }
 
 /// A semantic key goes through the native key-up acknowledgement path. Never
@@ -250,10 +230,12 @@ struct GlideCursor {
             let start = 0.5 + (dy < 0 ? distance : -distance) / 2
             return .swipe(fromX:0.5,fromY:start,toX:0.5,toY:1-start,duration:distance < 0.4 ? 0.23 : 0.30)
         case "computer.hotkey":
+            if LiveKey.parse(command) == .space { return .typeText(" ") }
             guard command["name"] as? String == "spotlight" else { throw invalid }
             // Spotlight gesture on the Home Screen.
             return .swipe(fromX:0.5,fromY:0.3,toX:0.5,toY:0.77,duration:0.3)
         case "computer.press":
+            if LiveKey.parse(command) == .space { return .typeText(" ") }
             guard command["count"] == nil || (command["count"] as? Int) == 1,
                   command["key"] == nil || command["key"] is String,
                   command["keys"] == nil, LiveKey.parse(command) == nil,

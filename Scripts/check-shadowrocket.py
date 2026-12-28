@@ -62,7 +62,9 @@ def check_session_settings():
             "Unexpected foreground transition order")
     live = source(app + "GlideLive.swift")
     require("sessionChanged(active)" in live and 'case "computer.safety.finished"' in live
-            and "failure = .safetyBlocked" in live, "Missing session state or service checks")
+            and "case .blocked:" in live and "suspendForService(" in live
+            and "!serviceReview.blocked" in live and "if blocked, decision != .allowed" in source(app + "SessionCheck.swift"),
+            "Missing session state or service checks")
     cursor = source(app + "GlideCommands.swift")
     require("0.055" not in cursor and "n.isFinite, n >= 0, n < Double(limit)" in cursor,
             "Invalid edge or bounds checks")

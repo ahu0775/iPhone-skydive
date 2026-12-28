@@ -1,43 +1,6 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import Foundation
 
-// The connection and the self-test have no keyboard lease. A new lease is
-// needed each time the owner returns from Skydive to a shared target app.
-@MainActor final class CallKeyboard {
-    enum Phase: Int32 { case off, opening, ready, unavailable }
-    private var requested = false
-    private var token: UInt64 = 0
-    private var deadline: Double = 0
-
-    deinit { if token != 0 { skydive_keyboard_end(token) } }
-
-    func update(_ mode: PhoneTyping, sharing: Bool, outside: Bool, now: Double) {
-        let wanted = mode.usesKeyboard(sharing:sharing, outside:outside)
-        guard wanted != requested else { return }
-        requested = wanted
-        release()
-        if wanted {
-            token = skydive_keyboard_begin()
-            deadline = now + 1.6
-        }
-    }
-
-    private func release() {
-        if token != 0 { skydive_keyboard_end(token) }
-        token = 0
-    }
-
-    func phase(now: Double) -> Phase {
-        guard requested else { return .off }
-        guard token != 0 else { return .unavailable }
-        let status = Phase(rawValue:skydive_keyboard_status(token))
-        if status == .ready { return .ready }
-        if status == .opening && now < deadline { return .opening }
-        release()
-        return .unavailable
-    }
-}
-
 @MainActor final class PairedLauncher {
     private static let launchGate = SignalGate()
 
@@ -67,7 +30,7 @@ import Foundation
             skyphone_stage_text($0.baseAddress,$0.count)
         }
         guard id != 0 else { throw PasteError.unavailable }
-        // Clearing the request releases the native clipboard guard after key-up.
+        // Keep ownership through key-up and screen verification. Cancellation also releases it.
         defer { _ = skydive_launch_poll(id,true) }
         skydive_watch_launch(id) { @Sendable id in PairedLauncher.launchFinished(id) }
         try await launchGate.wait(until:ContinuousClock.now.advanced(by:.seconds(3))) {
@@ -76,27 +39,6 @@ import Foundation
         try Task.checkCancellation()
         guard skydive_launch_poll(id,false) == 1 else { throw PasteError.unavailable }
         try await paste()
-    }
-
-    // One command, one delivery. Only a pre-paste refusal permits direct
-    // keystrokes for short supported text. Never retry an ambiguous Cmd-V.
-    static func sendText(_ text: String, mode: PhoneTyping, paste: () async throws -> Void,
-                         direct: () async throws -> Void) async throws {
-        try Task.checkCancellation()
-        guard LiveText.accepts(text) else { throw GlideError("不支持这段文字。") }
-        if LiveText.preferPaste(text,mode:mode) {
-            var attempted = false
-            do {
-                try await withStagedText(text) {
-                    attempted = true
-                    try await paste()
-                }
-                return
-            } catch PasteError.unavailable where !attempted && !LiveText.needsPaste(text) {
-                try Task.checkCancellation()
-            }
-        }
-        try await direct()
     }
 
     // The app service can bring an existing app forward without needing

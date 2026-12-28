@@ -64,12 +64,14 @@ async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut Rs
     // Swift retains the request through key-up, including on cancellation.
     // Keep this worker serialized until the target has had time to consume V.
     quick_launch::finish(id, 1);
-    let _ = timeout(Duration::from_secs(2), async {
+    let _ = timeout(Duration::from_secs(5), async {
         while quick_launch::skydive_launch_poll(id, false) == 1 {
             sleep(Duration::from_millis(20)).await;
         }
     }).await;
-    sleep(Duration::from_millis(350)).await;
+    // Swift retains the slot during the post-paste screen check. Allow any
+    // late reader to drain without keeping the board busy on a verified write.
+    sleep(Duration::from_millis(120)).await;
     let latest = board.get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::Threshold(8192))
         .await.map_err(|_| ())?;
     if latest.owns_paste(revision, text) {
@@ -78,8 +80,7 @@ async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut Rs
     Ok(())
 }
 
-// System keyboard mode and paste/shift chords use discrete presses. The
-// optional sharing-only keyboard has its own connection and lifetime.
+// Discrete paste and named-key chords do not register a keyboard.
 #[path = "phone_keys.rs"]
 mod phone_keys;
 

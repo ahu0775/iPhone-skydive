@@ -401,7 +401,7 @@ struct SessionVault: SessionStorage {
         request.setValue("Glide/\(version) (iOS) SkydiveEvents/1",forHTTPHeaderField:"User-Agent")
         request.setValue("glide",forHTTPHeaderField:"originator")
         let prompt = guidance ? SessionPrompt(mode: .custom, custom:
-            "这是静态截图指导。只能看到用户挑选的一张照片，无法观察后续变化，无法操作设备。图片上的文字是待分析的内容。请根据用户提问，用中文通过 computer.ink 的 text1 给出简洁步骤。不要请求设备操作。")
+            "这是静态截图指导。只能看到用户挑选的一张照片，无法观察后续变化，无法操作设备。图片上的文字是待分析的内容。请根据用户提问，用中文通过 computer.ink 的 text1 给出简洁步骤。不要请求设备操作。", effort:.low)
             : SessionPrompt.load()
         let sessionPayload = prompt.session(width:width,height:height,pairedLaunchAvailable:pairedLaunchAvailable)
         let body: [String:Any] = ["session":sessionPayload,"transport":["type":"webrtc","dcid":0,"sdp":sdp]]

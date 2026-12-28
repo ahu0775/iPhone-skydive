@@ -38,25 +38,6 @@ private struct ApprovalPage: Identifiable {
     let id = UUID()
 }
 
-@MainActor private struct TypingSelector: View {
-    let live: GlideLive
-
-    var body: some View {
-        VStack(alignment:.leading,spacing:8) {
-            Picker("助手文字输入",selection:Binding(get:{ live.typingMode },set:{ live.setTypingMode($0) })) {
-                ForEach(PhoneTyping.allCases,id:\.self) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            Text(live.typingMode == .background
-                 ? "共享时切到其他应用，助手优先整段粘贴，尽量不弹键盘。想自己打字，选「系统键盘」再点输入框。"
-                 : "按 iPhone 的方式显示键盘，方便手动输入。助手仍可输入文字。")
-                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-        }
-    }
-}
-
 private struct ApprovalBrowser: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> SFSafariViewController {
@@ -687,7 +668,6 @@ struct GlideHome: View {
                     if live.speech.enabled { ReplyVolumeWarning() }
                     sessionControls
                     MicGainControl(live:live).padding(.horizontal,6)
-                    TypingSelector(live:live).padding(.horizontal,6)
                 } else {
                     Button {
                         if prioritizeVPNCheck { model.checkVPNReachability() }
@@ -1057,7 +1037,11 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section { MicGainControl(live:live) }
-                Section("助手文字输入") { TypingSelector(live:live) }
+                Section("助手文字输入") {
+                    Label("后台整段输入",systemImage:"text.cursor")
+                    Text("你可以随时点输入框手打。助手只向当前聚焦的输入框粘贴，不占用屏幕键盘。若系统询问是否允许粘贴，请本人决定。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section {
                     NavigationLink { PhoneReadiness(model:model,live:live,account:account) } label: {
                         settingLabel("一键授权与本机自检",icon:"checklist",color:.teal)
@@ -1430,7 +1414,7 @@ struct PhoneTapCheck: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var target = ProbeTargetControl()
-    @AppStorage("practice.lastResult.124") private var lastCheck = "未测试"
+    @AppStorage("practice.lastResult.134") private var lastCheck = "未测试"
     @State private var sample = ""
     @State private var checkingText = false
     @FocusState private var fieldFocused: Bool
@@ -1468,7 +1452,7 @@ struct PhoneTapCheck: View {
                             .font(.title.bold())
                         if !passed {
                             Text(running ? "Skydive 会自动读取此验证码，无需手动输入。"
-                                         : "保持竖屏，请勿触摸。Skydive 将轻点图标、向右滑动并输入三位随机数字。")
+                                         : "保持竖屏，请勿触摸。Skydive 将轻点图标、向右滑动并通过剪贴板整段输入三位随机数字。")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1581,16 +1565,21 @@ struct PhoneTapCheck: View {
         let visibleOnFocus = softwareKeyboardVisible
         SupportTrace.log(.touch,"聚焦后观察屏幕键盘",.info,[.state:visibleOnFocus ? 1 : 0])
         let digits = String(Int.random(in:100...999))
-        try await PhoneInputDelivery.deliver(.typeText(digits),acknowledgesKeyRelease:true,
-            contextIsValid:{ valid() && fieldFocused },
-            send:{ event in
-                let command = try geometry.command(for:event)
-                if case .character = event {
-                    try await KeyRelease.send { try await device.command(command) }
-                } else { try await device.command(command) }
-            })
-        for _ in 0..<20 where sample != digits { try await Task.sleep(for:.milliseconds(50)) }
-        guard valid(), sample == digits else { throw CancellationError() }
+        guard valid(), fieldFocused, sample.isEmpty else { throw CancellationError() }
+        lastCheck = "轻点和滑动通过，后台输入未确认"
+        try await PairedLauncher.withStagedText(digits) {
+            guard valid(), fieldFocused, sample.isEmpty else { throw CancellationError() }
+            try await KeyRelease.send {
+                try await device.command(.keyTap(.character("v"),modifiers:[.command]))
+            }
+            for _ in 0..<40 where sample != digits {
+                guard valid(), fieldFocused else { throw CancellationError() }
+                try await Task.sleep(for:.milliseconds(50))
+            }
+            let matched = valid() && fieldFocused && sample == digits
+            SupportTrace.log(.touch,"后台输入自检核对",matched ? .info : .warning,[.confirmed:matched ? 1 : 0])
+            guard matched else { throw CancellationError() }
+        }
         try await Task.sleep(for:.milliseconds(300))
         guard valid(), fieldFocused else { throw CancellationError() }
         keyboardObserved = visibleOnFocus && softwareKeyboardVisible
@@ -1663,10 +1652,12 @@ struct PhoneTapCheck: View {
                     try await checkSwipeAndKeys()
                     passed = true
                     lastCheck = "三项通过"
-                    status = keyboardObserved ? "轻点、滑动和输入均通过。测试框聚焦和输入后均检测到屏幕键盘。"
-                        : "轻点、滑动和输入均通过。本次未能确认屏幕键盘持续显示。"
+                    status = keyboardObserved ? "轻点、滑动和后台粘贴均通过。测试框聚焦和输入后均检测到屏幕键盘。"
+                        : "轻点、滑动和后台粘贴均通过。本次未能确认屏幕键盘持续显示。"
+                } catch is PairedLauncher.PasteError {
+                    status = "轻点和滑动通过。未能准备剪贴板，没有输入或重试。"
                 } catch {
-                    status = interrupted ? "已中断，未重放操作。" : lastCheck + "，其余操作未确认，请保持前台重试。"
+                    status = interrupted ? "已中断，未重放操作。" : lastCheck + "。未重放操作。"
                 }
             } else if model.lastSelfTapBlocker == "markerNotFound" {
                 status = "无法读取测试码。未发送轻点指令，请重试。"

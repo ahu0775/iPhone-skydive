@@ -87,7 +87,12 @@ for (key,usage,modifiers) in inputs {
         precondition(translated.usage == usage && translated.modifiers.rawValue == modifiers && translated.phase == phase)
     }
 }
-print("133 native phone keyboard mapping and release edges passed")
+for phase in [InputPhase.press,.release] {
+    let chord = KeyCommand(key:.character("v"),phase:phase,modifiers:[.command])
+    let translated = try NativeKeyboardMap.translate(chord)
+    precondition(translated.usage == 0x19 && translated.modifiers.rawValue == 8 && translated.phase == phase)
+}
+print("134 native phone keyboard mapping and release edges passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -lDeviceHubCore -Xlinker -rpath -Xlinker "$tmp" \
     "$core/../DeviceHubTransport/NativeKeyboardMap.swift" Examples/CellUseDemo/{GlideCommands,PhoneKeys}.swift "$tmp/main.swift" -o "$tmp/phone-keys"

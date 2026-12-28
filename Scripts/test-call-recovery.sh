@@ -12,16 +12,30 @@ import Foundation
         let transient = ["error":["code":"server_error"]]
         precondition(!state.recover(transient, checkingSafety:false))
         state.accepted = true
-        precondition(!state.recover(transient, checkingSafety:true))
+        precondition(state.recover(transient, checkingSafety:true))
         for fatal in ["invalid_session","insufficient_quota","usage_limit_reached","authentication_error",
                       "invalid_event","session_expired","client_upgrade_required","unknown","safety_blocked"] {
             precondition(!state.recover(["error":["code":fatal,"type":"server_error"]],checkingSafety:false))
         }
         precondition(!state.recover([:],checkingSafety:false))
+        precondition(state.actionRefused(["error":["code":"safety_blocked","type":"invalid_request_error"]]))
+        precondition(!state.actionRefused(["error":["code":"session_expired","type":"safety_blocked"]]))
+        precondition(state.recover(["error":["code":"invalid_event","type":"invalid_request_error"]],checkingSafety:false))
+        precondition(!state.recover(["code":"invalid_event"],checkingSafety:true))
         precondition(state.recover(["code":"rate_limit_exceeded"],checkingSafety:false))
         state.actionSucceeded()
-        for _ in 1...11 { precondition(state.recover(transient,checkingSafety:false)) }
-        precondition(!state.recover(transient,checkingSafety:false))
+        for _ in 1...240 { precondition(state.recover(transient,checkingSafety:false)) }
+        precondition(state.consecutive == 240)
+        state.actionSucceeded()
+        precondition(state.consecutive == 0)
+        for count in 0...2 {
+            for flags in 0...15 {
+                let allowed = CallRecovery.permitsHangup(count:count,hasQuestion:flags & 1 != 0,
+                    streaming:flags & 2 != 0,muted:flags & 4 != 0,fresh:flags & 8 != 0)
+                precondition(allowed == (count == 1 && flags == 10))
+            }
+        }
+        print("134 transient recovery beyond 12 errors and 48 hangup cases passed")
 
         var times = [ContinuousClock.Instant]()
         var ids = [Int]()
@@ -41,10 +55,25 @@ import Foundation
         try await Task.sleep(for:.milliseconds(40))
         precondition(ids.count == 35)
         var failures = 0
-        let broken = CommandReplies(send:{ _ in false },failed:{ failures += 1 })
-        broken.append([:])
-        try await Task.sleep(for:.milliseconds(30))
-        precondition(failures == 1)
+        var tries = 0
+        var sent = [Int]()
+        let blocked = CommandReplies(send:{ batch in
+            tries += 1
+            guard tries >= 4 else { return false }
+            sent += batch.map { $0["id"] as! Int }
+            return true
+        },failed:{ failures += 1 })
+        blocked.append(["id":7])
+        blocked.append(["id":8])
+        for _ in 0..<250 where sent.isEmpty { try await Task.sleep(for:.milliseconds(10)) }
+        precondition(tries == 4 && failures == 1 && sent == [7,8])
+        var cancelledTries = 0
+        let closing = CommandReplies(send:{ _ in cancelledTries += 1; return false },failed:{ fatalError() })
+        closing.append([:])
+        for _ in 0..<20 where cancelledTries == 0 { await Task.yield() }
+        closing.cancel()
+        try await Task.sleep(for:.milliseconds(90))
+        precondition(cancelledTries == 1)
         let full = CommandReplies(send:{ _ in fatalError("Overflow sent a partial reply") },
                                   failed:{ failures += 1 })
         for _ in 0...1024 { full.append([:]) }

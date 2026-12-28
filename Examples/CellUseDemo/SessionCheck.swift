@@ -58,11 +58,14 @@ enum SessionCheck: Int, Sendable {
 /// voice. Local feedback can never grant a server-side permission.
 struct ServiceReview {
     private(set) var awaitingOwner = false
+    private(set) var blocked = false
 
     mutating func finish(_ decision: SessionCheck) -> SessionCheck {
+        if blocked, decision != .allowed { return .blocked }
         switch decision {
+        case .blocked: blocked = true; awaitingOwner = false
         case .owner: awaitingOwner = true
-        case .allowed: awaitingOwner = false
+        case .allowed: awaitingOwner = false; blocked = false
         case .completed where awaitingOwner: return .owner
         default: break
         }

@@ -37,6 +37,13 @@ struct SessionPromptView: View {
                          ? "先回主屏幕，翻页或点开文件夹，观察后轻点图标。直接启动指令不会执行。"
                          : "允许通过已配对的本机服务按名称打开应用。不可用时仍能从桌面点按。")
                 }
+                Section {
+                    Picker("推理强度",selection:$draft.effort) {
+                        ForEach(SessionEffort.allCases,id:\.self) { Text($0.title).tag($0) }
+                    }
+                } footer: {
+                    Text("服务默认由 ChatGPT 决定。深入可能需要更长时间或更多用量。保存后下次会话生效。若服务不接受所选档位，可改回快速。")
+                }
                 choices
                 preview
                 if draft.mode != .custom && !draft.custom.isEmpty {

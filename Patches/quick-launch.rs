@@ -210,7 +210,7 @@ mod quick_launch {
             WAKE.notified().await;
             let Some((id, target)) = owner.next() else { continue };
             if let Target::Paste(text) = &target {
-                let staged = timeout(Duration::from_secs(6),
+                let staged = timeout(Duration::from_secs(10),
                     super::stage_text(&mut adapter, &mut handshake, id, text)).await;
                 if skydive_launch_poll(id, false) == 0 {
                     finish(id, if matches!(staged, Ok(Ok(()))) { 1 } else { -2 });

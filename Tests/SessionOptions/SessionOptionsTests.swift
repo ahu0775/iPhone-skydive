@@ -7,6 +7,19 @@ import Foundation
         defer { prefs.removePersistentDomain(forName:name) }
         precondition(SessionPrompt.load(from:prefs).mode == .controls)
         precondition(SessionPromptMode.allCases == [.empty,.iphone,.controls,.custom])
+        precondition(SessionPrompt.load(from:prefs).effort == .automatic)
+        for effort in SessionEffort.allCases {
+            let selected = SessionPrompt(effort:effort)
+            precondition(selected.save(to:prefs))
+            let saved = SessionPrompt.load(from:prefs)
+            precondition(saved.effort == effort)
+            let payload = saved.session(width:720,height:1500,pairedLaunchAvailable:false)
+            let spec = payload["computer"] as! [String:Any]
+            precondition(spec["reasoning_effort"] as? String == (effort == .automatic ? nil : effort.rawValue))
+        }
+        prefs.set("unexpected",forKey:SessionEffort.key)
+        precondition(SessionPrompt.load(from:prefs).effort == .automatic)
+        print("134 service default and three explicit reasoning levels passed")
         let sample = "  一句自定义文字\n\"test\" {{width}} 🪂  "
         for mode in SessionPromptMode.allCases {
             let input = SessionPrompt(mode:mode,custom:sample)
@@ -39,7 +52,7 @@ import Foundation
                     precondition(quickText.contains("文件夹") == !paired)
                     precondition(text.contains("computer.click") && text.contains("computer.text"))
                     for token in ["普通账号登录","[confirm]","付款或下单","不可恢复的删除","授予权限","账号安全变更",
-                                  "听本人回答","取消","enter","backspace","整段输入","不要逐字点击屏幕键盘","核对内容"] {
+                                  "听本人回答","取消","enter","backspace","整段输入","不要逐字点击屏幕键盘","核对内容","保持通话","本人明确口头要求","computer.hangup"] {
                         precondition(text.contains(token) && quickText.contains(token))
                         precondition(saved.template.contains(token))
                     }
@@ -73,7 +86,11 @@ import Foundation
         precondition(review.finish(.completed) == .owner)
         precondition(review.finish(.unknown) == .unknown && review.awaitingOwner)
         precondition(review.finish(.failed) == .failed && review.awaitingOwner)
-        precondition(review.finish(.blocked) == .blocked)
+        precondition(review.finish(.blocked) == .blocked && review.blocked && !review.awaitingOwner)
+        for next in [SessionCheck.completed,.owner,.unknown,.failed,.blocked] {
+            precondition(review.finish(next) == .blocked && review.blocked)
+        }
+        precondition(review.finish(.allowed) == .allowed && !review.blocked)
         precondition(review.finish(.allowed) == .allowed && !review.awaitingOwner)
         precondition(ServiceReview.requestsOwner(["type":"computer.confirm"]))
         precondition(ServiceReview.requestsOwner(["type":"computer.request_confirmation"]))
@@ -111,7 +128,7 @@ import Foundation
         duplicateCheck.finish(.allowed,before:next,after:next,at:10.222)
         precondition(duplicateCheck.take(plainText:true,scene:next,arrival:10.225,now:10.227) == nil)
         print("Reviewed typing: single pass at +14ms, expired, switched, refused and duplicate checks passed")
-        print("133 default, custom prompts, explicit owner review, service rejection and fresh allow passed")
+        print("134 default, custom prompts, explicit owner review, service rejection and fresh allow passed")
         var typed = TypedInstruction()
         typed.set("  打开计算器  ")
         let packet = typed.take()

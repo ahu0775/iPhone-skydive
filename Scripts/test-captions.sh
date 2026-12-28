@@ -8,8 +8,9 @@ model=(Examples/SharedBrand/SessionNote.swift Examples/CellUseDemo/{ReplyPipelin
 swiftc -swift-version 6 -parse-as-library "${model[@]}" Tests/Captions/CaptionTests.swift -o "$tmp/check"
 "$tmp/check"
 xcrun --sdk iphoneos swiftc -swift-version 6 -typecheck -target arm64-apple-ios27.0 \
-  -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "${model[@]}" Examples/CellUseDemo/CallCaptions.swift
-echo "133 AVKit call view: iPhoneOS SDK typecheck passed"
+  -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" "${model[@]}" Examples/CellUseDemo/CallCaptions.swift \
+  Examples/CellUseDemo/{SkydiveRenderer,TypingObservation}.swift
+echo "134 AVKit call view: iPhoneOS SDK typecheck passed"
 if [[ "${SKYDIVE_CAPTION_PROBE:-0}" == 1 ]]; then
   python3 Scripts/test-caption-simulator.py "$tmp"
 fi

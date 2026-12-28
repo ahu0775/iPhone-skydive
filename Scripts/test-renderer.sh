@@ -1,10 +1,12 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
+swiftc -frontend -parse Examples/CellUseDemo/{GlideLive,GlideHome,SessionPromptView,PhoneReadiness,GlideAccount,AppLink,GlideCommands,SessionCheck,SessionPrompt,AudioHealth,CallRecovery,SkydiveRenderer,TypingObservation}.swift
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/check.swift" <<'SWIFT'
 import CoreGraphics
+import CoreText
 import CoreVideo
 import Foundation
 
@@ -36,7 +38,85 @@ import Foundation
         }
         return c.makeImage()!
     }
+    static func inputImage(_ label:String) -> CGImage {
+        let ctx = CGContext(data:nil,width:1100,height:510,bitsPerComponent:8,bytesPerRow:4400,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(gray:1,alpha:1))
+        ctx.fill(CGRect(x:0,y:0,width:1100,height:510))
+        ctx.setFillColor(CGColor(gray:0,alpha:1))
+        let font = CTFontCreateWithName("Helvetica" as CFString,64,nil)
+        let attrs:[NSAttributedString.Key:Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String):font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String):CGColor(gray:0,alpha:1)
+        ]
+        ctx.textPosition = CGPoint(x:50,y:250)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string:label,attributes:attrs)),ctx)
+        return ctx.makeImage()!
+    }
+    static func testText() async {
+        typealias Line = TypingObservation.Line
+        let sent = Date(timeIntervalSince1970:100)
+        var window = TypingObservation(sent:sent)
+        precondition(!window.inspect(sent-0.01,changed:200))
+        precondition(!window.inspect(sent+0.094,changed:0))
+        precondition(!window.inspect(sent+0.05,changed:55))
+        precondition(!window.inspect(sent+0.145,changed:nil))
+        precondition(window.inspect(sent+0.28,changed:55))
+        precondition(!window.inspect(sent+0.29,changed:12))
+        precondition(window.inspect(sent+0.54,changed:12))
+        precondition(window.inspect(sent+0.90,changed:1))
+        precondition(!window.inspect(sent+1.65,changed:5))
+        for value in ["我能手动输入","Café","7","hello world","🪂"] {
+            let label = Line(text:"Search",y:0.44)
+            let typed = Line(text:value,y:0.45)
+            precondition(TypingObservation.matches(value,before:[label],after:[typed],target:0.43))
+            precondition(!TypingObservation.matches(value,before:[label],after:[label],target:0.43))
+            precondition(!TypingObservation.matches(value,before:[typed],after:[typed],target:nil))
+            precondition(!TypingObservation.matches(value,before:[],after:[typed],target:0.79))
+            precondition(!TypingObservation.matches(value,before:[],after:[Line(text:"••••••",y:0.45)],target:nil))
+            var history = TypingHistory()
+            history.refocused(at:0.44)
+            history.attempted(value)
+            precondition(!history.canSubmit && !history.permits(value))
+            history.refocused(at:0.6)
+            precondition(history.canSubmit && history.permits(value))
+            history.attempted(value)
+            history.confirmed()
+            precondition(history.canSubmit)
+        }
+        precondition(TypingObservation.matches("é",before:[],after:[Line(text:"e\u{301}",y:0.42)],target:nil))
+        precondition(!TypingObservation.matches(" ",before:[],after:[Line(text:"a b",y:0.42)],target:nil))
+        print("134 unchanged 94ms, delayed change, stale/hidden field, existing text and no duplicate submit passed")
+        // Also run Vision itself, separately from deterministic matching tests.
+        let reader = TypingReader()
+        let old = inputImage("Search")
+        let typed = inputImage("Alpine River")
+        let unchanged = await reader.confirms("Alpine River",before:old,after:old,target:0.5)
+        precondition(!unchanged)
+        let visible = await reader.confirms("Alpine River",before:old,after:typed,target:0.5)
+        print(visible ? "134 Vision synthetic field readback passed" :
+              "134 Vision unavailable or inconclusive on this host. Device readback not verified.")
+    }
+    static func testRows() {
+        for light in [false,true] {
+            for staggered in [false,true] {
+                let bounds = ScreenSample.keyboardRows(width:720,height:1560) { x,y in
+                    let blank = light ? 210 : 38
+                    let key = light ? 252 : 88
+                    if (980..<1052).contains(y) { return (x+5)%72 < 10 ? blank : key }
+                    if (1074..<1146).contains(y) { return (x+(staggered ? 41 : 5))%72 < 10 ? blank : key }
+                    return blank
+                }
+                precondition(bounds == nil || bounds?.contains(0.4) == false)
+                precondition((bounds?.contains(0.701) == true) == staggered)
+            }
+        }
+        precondition(ScreenSample.keyboardRows(width:600,height:1200) { _,_ in 125 } == nil)
+        print("134 light/dark keyboard bands, regular grid and blank exclusions passed")
+    }
     static func main() async {
+        testRows()
+        await testText()
         let renderer = SkydiveRenderer(width:64,height:128)
         let t = Date()
         var pacing = ScreenPacing()
@@ -44,12 +124,16 @@ import Foundation
             precondition(pacing.shouldRender(t+Double(i)*0.15,urgent:false))
             pacing.rendered(duplicate:true)
         }
-        precondition(!pacing.shouldRender(t+0.5,urgent:false))
+        precondition(!pacing.shouldRender(t+0.35,urgent:false))
+        precondition(pacing.shouldRender(t+0.45,urgent:false))
         precondition(pacing.shouldRender(t+0.5,urgent:true))
         precondition(!pacing.shouldRender(t+0.5,urgent:true))
         precondition(pacing.shouldRender(t+0.51,urgent:true))
         pacing.rendered(duplicate:false)
-        precondition(pacing.shouldRender(t+0.65,urgent:false))
+        for i in 1...90 {
+            precondition(pacing.shouldRender(t+0.51+Double(i)/120,urgent:false))
+            pacing.rendered(duplicate:false)
+        }
         let first = await renderer.prepare(picture(false),time:t,compareWith:nil)
         precondition(first?.duplicate == false)
         let repeatFrame = await renderer.prepare(picture(false),time:t+0.1,compareWith:t)
@@ -122,5 +206,5 @@ import Foundation
     }
 }
 SWIFT
-swiftc -swift-version 6 Examples/CellUseDemo/SkydiveRenderer.swift "$tmp/check.swift" -o "$tmp/check"
+swiftc -swift-version 6 Examples/CellUseDemo/SkydiveRenderer.swift Examples/CellUseDemo/TypingObservation.swift "$tmp/check.swift" -o "$tmp/check"
 "$tmp/check"

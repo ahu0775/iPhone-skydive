@@ -18,18 +18,22 @@ pub(super) async fn tap<S: EdgeSink>(
             let _ = sink.edge(m, false).await;
             return Err(error);
         }
+        // Indigo reports that each edge was enqueued, not when the app
+        // consumed it. Separate Command, the main key and both releases.
+        if m == 0xe3 { sink.wait_ms(24).await; }
     }
     let down = sink.edge(key, true).await;
     if down.is_ok() {
-        // Keep the tested paste chord timing. Leave room between Shift+8
-        // and a plain 8 (same usage) and between repeated plain taps.
+        // Let iOS see the press even when the paired transport is very fast.
         match modifier {
+            Some(0xe3) => sink.wait_ms(32).await,
             Some(0xe1) => sink.wait_ms(12).await,
             None => sink.wait_ms(8).await,
             _ => {}
         }
     }
     let up = sink.edge(key, false).await;
+    if modifier == Some(0xe3) && up.is_ok() { sink.wait_ms(16).await; }
     let released = if let Some(m) = modifier { sink.edge(m, false).await } else { Ok(()) };
     let result = down.and(up).and(released);
     if modifier == Some(0xe1) && result.is_ok() { sink.wait_ms(32).await; }
@@ -76,7 +80,7 @@ mod tests {
             let mut s = Sink::default();
             run(tap(&mut s,key,Some(m))).unwrap();
             assert_eq!(s.edges, [(m,true),(key,true),(key,false),(m,false)]);
-            if m == 0xe1 { assert_eq!(s.gaps,[12,32]); } else { assert!(s.gaps.is_empty()); }
+            if m == 0xe1 { assert_eq!(s.gaps,[12,32]); } else { assert_eq!(s.gaps,[24,32,16]); }
             run(tap(&mut s,key,None)).unwrap();
             assert_eq!(&s.edges[4..], [(key,true),(key,false)]);
         }

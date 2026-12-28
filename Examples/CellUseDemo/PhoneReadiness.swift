@@ -18,7 +18,7 @@ import UserNotifications
     @State private var showPhone = false
     @State private var showTest = false
     @AppStorage("glide.connectedOnce") private var returning = false
-    @AppStorage("practice.lastResult.124") private var lastCheck = "未测试"
+    @AppStorage("practice.lastResult.134") private var lastCheck = "未测试"
 
     private func refresh() async {
         switch AVAudioApplication.shared.recordPermission {

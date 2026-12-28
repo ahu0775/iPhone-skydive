@@ -9,7 +9,9 @@ struct ScreenPacing {
     private var unchanged = 0
 
     mutating func shouldRender(_ stamp: Date, urgent: Bool) -> Bool {
-        let interval = unchanged >= 3 ? 0.32 : 0.125
+        // No fixed framerate on a changing screen. For an idle view, skip
+        // redundant work without delaying the first frame following input.
+        let interval = unchanged >= 3 ? 0.12 : 0
         guard stamp > lastAttempt, urgent || stamp.timeIntervalSince(lastAttempt) >= interval else { return false }
         lastAttempt = stamp
         return true
@@ -118,8 +120,56 @@ actor SkydiveRenderer {
 // Exclude system status and home indicator animation from action confirmation.
 struct ScreenSample: Sendable {
     private var pixels: [UInt32] = []
+    private(set) var keyboard: ClosedRange<Double>?
+
+    // Protect actual users' keyboard taps: this test applies only to incoming
+    // assistant gestures. Require two staggered, regularly spaced rows with
+    // visible gaps. A panel at the bottom by itself is never enough evidence.
+    static func keyboardRows(width: Int, height: Int, light: (Int,Int) -> Int) -> ClosedRange<Double>? {
+        guard width >= 280, height >= 280 else { return nil }
+        let unit = min(width,height)
+        let increment = max(2,unit/120)
+        let offset = max(2,width/48)
+        func row(_ y: Int, inset: Int) -> Bool {
+            var matches = 0
+            for i in 1...(9-inset) {
+                let x = (width*(2*i+inset)+10)/20
+                let gap = light(x,y)
+                let left = light(x-offset,y)
+                let right = light(x+offset,y)
+                if min(left,right)-gap >= 15 && abs(left-right) <= 24 { matches += 1 }
+                if i-matches > 2 { return false }
+            }
+            return true
+        }
+        var start: Int?
+        for y in Swift.stride(from:height*2/5,through:height*4/5,by:increment) {
+            if row(y,inset:0) {
+                if start == nil { start = y }
+            } else if let first = start {
+                start = nil
+                let thickness = y-first
+                guard thickness >= unit/24, thickness < unit/5 else { continue }
+                let center = (y+first)/2
+                for gap in Swift.stride(from:max(thickness,unit/11),through:unit/5,by:increment) {
+                    let second = center+gap
+                    guard second+thickness/4 < height, row(second,inset:1),
+                          row(second+thickness/4,inset:1), !row(second,inset:0) else { continue }
+                    let top = Double(first-increment)/Double(height)
+                    let bottom = min(0.99,Double(center+4*gap)/Double(height))
+                    return top...bottom
+                }
+            }
+        }
+        return nil
+    }
+
     init() {}
     init(base: UnsafeRawPointer, width: Int, height: Int, stride: Int) {
+        keyboard = Self.keyboardRows(width:width,height:height) { x,y in
+            let p = base.load(fromByteOffset:y*stride+x*4,as:UInt32.self)
+            return (Int(p & 255)+2*Int((p >> 8) & 255)+Int((p >> 16) & 255))/4
+        }
         pixels.reserveCapacity(160*256)
         for y in Swift.stride(from:height/12,to:height-height/16,by:max(1,height/240)) {
             for x in Swift.stride(from:width/32,to:width-width/32,by:max(1,width/160)) {

@@ -44,7 +44,10 @@ struct AudioHealth {
 
     mutating func update(_ current: MediaCounters, now: Double) -> Action {
         defer { previous = current }
-        if current.reportsVideo && current.videoPackets == 0 && now-videoStart >= 6 { return .noVideo }
+        if current.reportsVideo && current.videoPackets == 0 && now-videoStart >= 6 {
+            videoStart = now
+            return .noVideo
+        }
         guard let previous else { return .pending }
         if let energy = current.energy, let prior = previous.energy, energy > prior { signalSeen = true }
         if current.audioPackets > previous.audioPackets { lastPackets = now }
