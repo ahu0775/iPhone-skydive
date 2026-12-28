@@ -1,5 +1,6 @@
 // Modified by f1owerain for iPhone-skydive. See CHANGELOG.md.
 import CoreGraphics
+import CoreML
 import Foundation
 import Vision
 
@@ -50,22 +51,51 @@ struct TypingObservation: Sendable {
 }
 
 actor TypingReader {
+    enum Outcome: Int, Sendable {
+        case unavailable, noText, notMatched, confirmed, stale
+    }
+    private(set) var outcome = Outcome.stale
     private var baseline: [TypingObservation.Line]?
 
     func confirms(_ expected: String, before: CGImage, after: CGImage, target: CGFloat?) -> Bool {
+        outcome = .stale
         guard before.width == after.width, before.height == after.height,
               !Task.isCancelled else { return false }
-        if baseline == nil { baseline = lines(before) }
-        guard let baseline, !Task.isCancelled, let updated = lines(after), !Task.isCancelled else { return false }
-        return TypingObservation.matches(expected,before:baseline,after:updated,target:target)
+        let latin = expected.utf8.allSatisfy { $0 < 128 }
+        if baseline == nil { baseline = lines(before,latin:latin) }
+        guard let baseline, !Task.isCancelled, let updated = lines(after,latin:latin), !Task.isCancelled else {
+            outcome = .unavailable
+            return false
+        }
+        let found = TypingObservation.matches(expected,before:baseline,after:updated,target:target)
+        outcome = found ? .confirmed : (updated.isEmpty ? .noText : .notMatched)
+        return found
     }
 
-    private func lines(_ image: CGImage) -> [TypingObservation.Line]? {
+    private func lines(_ image: CGImage, latin: Bool) -> [TypingObservation.Line]? {
         autoreleasepool {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["zh-Hans","en-US"]
+            let languages = latin ? ["en-US"] : ["zh-Hans","en-US"]
+            if let available = try? request.supportedRecognitionLanguages() {
+                let supported = languages.filter(available.contains)
+                if !supported.isEmpty { request.recognitionLanguages = supported }
+            }
             request.usesLanguageCorrection = false
+            #if os(macOS) || targetEnvironment(simulator)
+            // The test VM may expose no usable Metal accelerator. A real iPhone
+            // retains the system's normal choice of accelerator.
+            if let stages = try? request.supportedComputeStageDevices {
+                for (stage,devices) in stages {
+                    for device in devices {
+                        if case .cpu = device {
+                            request.setComputeDevice(device,for:stage)
+                            break
+                        }
+                    }
+                }
+            }
+            #endif
             do { try VNImageRequestHandler(cgImage:image,options:[:]).perform([request]) }
             catch { return nil }
             return request.results?.compactMap { observation in

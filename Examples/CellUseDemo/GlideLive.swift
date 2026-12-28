@@ -1446,9 +1446,11 @@ private final class Events: NSObject, RTCDataChannelDelegate {
             guard valid(), readingPaste else { break }
             if found { confirmed = true; break }
         }
+        let outcome = await reader.outcome
+        guard valid(), readingPaste, generation == session else { return false }
         SupportTrace.log(.capture,"后台输入核对",confirmed ? .info : .warning,
                          [.command:serial,.fresh:seen > observation.sent ? 1 : 0,.changed:changed ? 1 : 0,
-                          .attempt:observation.attempts,.confirmed:confirmed ? 1 : 0])
+                          .attempt:observation.attempts,.state:outcome.rawValue,.confirmed:confirmed ? 1 : 0])
         return confirmed
     }
 

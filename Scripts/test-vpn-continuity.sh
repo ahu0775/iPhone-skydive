@@ -8,6 +8,11 @@ trap 'rm -rf "$tmp"' EXIT
 # Exercise the actual local check cleanup with deterministic route ownership.
 sed -n '/^enum DiscoveryIssue:/,/^}/p' Examples/CellUseDemo/GlideReconnect.swift > "$tmp/check.swift"
 sed -n '/^enum PhoneSetupRecovery:/,/^}/p' Examples/CellUseDemo/PhoneSetup.swift >> "$tmp/check.swift"
+# Use the actual error type in this route-only fixture. The native bridge
+# itself is exercised with completion callbacks by test-native-callbacks.sh.
+echo 'enum PairedLauncher {' >> "$tmp/check.swift"
+sed -n '/^    enum PasteError: Error /p' Examples/CellUseDemo/AppLink.swift >> "$tmp/check.swift"
+echo '}' >> "$tmp/check.swift"
 cat >> "$tmp/check.swift" <<'SWIFT'
 import Foundation
 enum SupportTrace {
@@ -35,8 +40,10 @@ enum SupportTrace {
     var onTap: (() -> Void)?
     var target = 0
     var lastCheck = "", followUps = 0, rejectFollowUp = false
+    var clipboardUnavailable = false
     func checkSwipeAndKeys() async throws {
         followUps += 1
+        if clipboardUnavailable { throw PairedLauncher.PasteError.unavailable }
         if rejectFollowUp { throw CancellationError() }
     }
     var model: Fixture { self }
@@ -116,6 +123,16 @@ enum SupportTrace {
             precondition(!partial.passed && partial.stopped && partial.disconnected == fresh)
             precondition(partial.lastCheck == "轻点通过" && partial.followUps == 1)
         }
+        for fresh in [false,true] {
+            let clip = Fixture()
+            clip.startsProfile = fresh
+            clip.selfTapPassed = true
+            clip.clipboardUnavailable = true
+            await clip.check()
+            precondition(!clip.passed && clip.stopped && clip.disconnected == fresh)
+            precondition(clip.followUps == 1 && clip.status.contains("未能准备剪贴板"))
+        }
+        print("134 paste refusal, no replay and route ownership passed")
         for state in [PhoneSetupRecovery.none, .vpn, .pairAgain] {
             let f = Fixture()
             f.recovery = state

@@ -49,6 +49,7 @@ import Foundation
             NSAttributedString.Key(kCTFontAttributeName as String):font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String):CGColor(gray:0,alpha:1)
         ]
+        ctx.textMatrix = .identity
         ctx.textPosition = CGPoint(x:50,y:250)
         CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string:label,attributes:attrs)),ctx)
         return ctx.makeImage()!
@@ -94,8 +95,16 @@ import Foundation
         let unchanged = await reader.confirms("Alpine River",before:old,after:old,target:0.5)
         precondition(!unchanged)
         let visible = await reader.confirms("Alpine River",before:old,after:typed,target:0.5)
-        print(visible ? "134 Vision synthetic field readback passed" :
-              "134 Vision unavailable or inconclusive on this host. Device readback not verified.")
+        let diagnostic = await reader.outcome
+        if visible {
+            precondition(diagnostic == .confirmed)
+            print("134 Vision synthetic field readback passed")
+        } else {
+            print("134 Vision synthetic status",diagnostic)
+            // A missing host inference engine must never generate a positive
+            // receipt. An available engine that misreads our example is a failure.
+            precondition(diagnostic == .unavailable)
+        }
     }
     static func testRows() {
         for light in [false,true] {
