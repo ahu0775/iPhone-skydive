@@ -55,6 +55,11 @@ with tempfile.TemporaryDirectory() as name:
     assert 'call_keyboard' not in final and 'keyboard_lease' not in final
     assert 'device_trust::checked()' in final and 'phone_ddi::prepare(' in final
     assert ".create_keyboard_service(" not in phone(final)
+    staging = (ROOT / "Patches/foreground.rs").read_text(encoding="utf8").split("async fn stage_text(")[1].split("mod phone_keys;")[0]
+    assert staging.count("board.set_text(") == staging.count("quick_launch::finish(id, 1)") == 1
+    assert staging.index("board.set_text(") < staging.index("sleep(Duration::from_millis(120))") < staging.index("if !current.owns_paste(revision, text)") < staging.index("quick_launch::finish(id, 1)")
+    assert staging.index("if latest.owns_paste(revision, text)") < staging.index("board.restore_items(")
+    print("135 guarded single clipboard stage, propagation interval and restore ownership checks passed")
     print("Phone input: zero registrations at startup/repair/sharing, no external keyboard, park, developer image and device trust compatible")
     if sys.platform == "darwin":
         main = tmp / "tests.rs"

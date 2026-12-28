@@ -126,3 +126,45 @@ import Foundation
         guard released == true else { throw GlideError("未能确认按键已松开。") }
     }
 }
+
+// One assistant command. No virtual keyboard, tap coordinates, Enter, retry,
+// or switch of transport after a potentially partial write. Each native
+// press/release completes before the next command enters the device queue.
+@MainActor enum BackgroundText {
+    static func write(_ text: String,
+                      valid: () -> Bool, samePage: () -> Bool = { true },
+                      started: (LiveText.Route) -> Void = { _ in },
+                      send: (LiveText.Stroke) async throws -> Void,
+                      observe: () async throws -> Bool) async throws {
+        guard let route = LiveText.route(text) else { throw GlideError("不支持这段文字。") }
+        @MainActor func check() throws {
+            try Task.checkCancellation()
+            guard valid() else { throw GlideError("输入环境已变化。") }
+        }
+        @MainActor func deliver(_ stroke: LiveText.Stroke, first: Bool) async throws {
+            try check()
+            guard samePage() else { throw GlideError("已切换画面，停止这次输入。") }
+            if first { started(route) }
+            try await KeyRelease.send { try await send(stroke) }
+        }
+        @MainActor func verify() async throws {
+            try check()
+            guard try await observe() else { throw GlideError("未能确认写入。") }
+            try check()
+        }
+
+        try check()
+        switch route {
+        case .native:
+            for (index,character) in text.enumerated() {
+                try await deliver(.character(character),first:index == 0)
+            }
+            try await verify()
+        case .paste:
+            try await PairedLauncher.withStagedText(text) {
+                try await deliver(.paste,first:true)
+                try await verify()
+            }
+        }
+    }
+}

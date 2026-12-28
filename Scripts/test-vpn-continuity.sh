@@ -130,9 +130,9 @@ enum SupportTrace {
             clip.clipboardUnavailable = true
             await clip.check()
             precondition(!clip.passed && clip.stopped && clip.disconnected == fresh)
-            precondition(clip.followUps == 1 && clip.status.contains("未能准备剪贴板"))
+            precondition(clip.followUps == 1 && clip.status.contains("中文整段输入未确认"))
         }
-        print("134 paste refusal, no replay and route ownership passed")
+        print("135 paste refusal, no replay and route ownership passed")
         for state in [PhoneSetupRecovery.none, .vpn, .pairAgain] {
             let f = Fixture()
             f.recovery = state

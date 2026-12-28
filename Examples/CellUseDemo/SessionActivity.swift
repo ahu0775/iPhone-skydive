@@ -37,6 +37,8 @@ import Foundation
         return state.sharingActive ? 60 : 20
     }
 
+    static var allowed: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+
     private static func isLive(_ activity: Activity<SkydiveAttributes>?) -> Bool {
         guard let activity else { return false }
         return activity.activityState == .active || activity.activityState == .stale
@@ -71,7 +73,7 @@ import Foundation
 
     @discardableResult
     private func requestActivity() -> Bool {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return false }
+        guard Self.allowed else { return false }
         // End any lingering activities from a previous session before requesting a fresh one.
         let stale = Activity<SkydiveAttributes>.activities
         for old in stale {
@@ -156,6 +158,7 @@ import Foundation
     // Preempt any in-flight progress update so the reply alert hits
     // ActivityKit immediately with top relevance and no clobbering follow-up.
     func requestReply(_ note: SessionNote) -> Bool {
+        guard sessionActive, dispatch.isBackgrounded, Self.allowed else { return false }
         if !Self.isLive(current) {
             ensureActive()
         }
@@ -171,6 +174,17 @@ import Foundation
             startPublishLoop(for: current, generation: plan.generation, urgent: true)
         }
         return true
+    }
+
+    // A non-island route must not publish .feedback, even silently. The
+    // previous live activity may still be expanded when a new message arrives.
+    func clearReply() {
+        guard state.feedbackNote != nil || dispatch.pendingIsAlert else { return }
+        pending?.cancel()
+        pending = nil
+        dispatch.resetSession()
+        if state.feedbackNote != nil { state.phase = .sharing }
+        publish()
     }
 
     private func publish() {

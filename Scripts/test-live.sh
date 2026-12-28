@@ -55,8 +55,12 @@ for value in ["1","7","中","🪂","Café","空 格，符号！","abc","ab",Stri
 }
 try check(#"{"type":"computer.press","key":"space"}"#,.typeText(" "))
 try check(#"{"type":"computer.hotkey","keys":["space"]}"#,.typeText(" "))
-print("134 whole text routing for one character, spaces, Unicode and 4096 bytes passed")
-precondition(LiveText.accepts(String(repeating:"🍎",count:1024)))
+print("135 whole text routing for one character, spaces, Unicode and 4096 bytes passed")
+precondition(LiveText.route(String(repeating:"🍎",count:1024)) == .paste)
+precondition(LiveText.route(String(repeating:"A",count:4096)) == .native)
+precondition(LiveText.route("https://example.test/中文") == .paste)
+precondition(LiveText.route("https://example.test/a%20b?x=1") == .native)
+precondition(LiveText.route("a\r") == nil)
 for invalid in ["", "a\0b", "a\rb", "a\tb", "a\u{2028}b", String(repeating:"🍎",count:1025)] {
     rejected(["type":"computer.text","text":invalid])
 }
@@ -182,7 +186,7 @@ for input: [String:Any] in [
 try check(#"{"type":"computer.press","key":"a"}"#,.typeText("a"))
 try check(#"{"type":"computer.text","text":"测试账户"}"#,.typeText("测试账户"))
 precondition(LiveKey.parse(["type":"computer.text","text":"enter"]) == nil)
-print("134 form input, named keys, conflicting fields and unsupported chords passed")
+print("135 form input, named keys, conflicting fields and unsupported chords passed")
 rejected(["type":"computer.click","button":"right"])
 func state(_ background:Bool, _ input:Bool, _ frame:Bool, device:Bool = true, channel:Bool = true) -> GlideControlState {
     GlideControlState.evaluate(sameDevice:device,channelOpen:channel,background:background,inputReady:input,freshFrame:frame)
@@ -276,7 +280,7 @@ try await PhoneInputDelivery.deliver(.typeText(String(repeating:"x",count:32)),
     },sleep:{ _ in fatalError("Unexpected delay") })
 precondition(keysSent == 32 && !GlideControlState.captureIsFresh(published,now:typingNow))
 precondition(!GlideControlState.captureIsFresh(capture,now:typingNow+1.6))
-// Sharing hands whole commands to the clipboard. These lower-level key
+// Sharing handles text as one complete command. These lower-level key
 // checks cover the separate, explicitly initiated local self-test.
 let expression = "99*99"
 for digits in ["57","51","94","48","0011"] {
@@ -429,27 +433,65 @@ let replyNote = SessionNote(.reply,"72 degrees")!
 let doneNote = SessionNote(.done,"Went to home screen")!
 let helpNote = SessionNote(.help,"Unlock iPhone")!
 let progressNote = SessionNote(.progress,"Working…")!
-precondition(ReplyPipeline.shouldExpandActivity(helpNote, backgrounded:true, sendingBanner:true))
-precondition(!ReplyPipeline.shouldExpandActivity(replyNote, backgrounded:true, sendingBanner:true))
-for alert in [replyNote, helpNote] {
-    precondition(!ReplyPipeline.shouldExpandActivity(alert, backgrounded:false, sendingBanner:false))
-    precondition(ReplyPipeline.shouldExpandActivity(alert, backgrounded:true, sendingBanner:false))
-    precondition(!ReplyPipeline.shouldBadge(alert,backgrounded:true,activityRequested:true,bannerUnavailable:true))
-    precondition(!ReplyPipeline.shouldBadge(alert,backgrounded:true,activityRequested:true,bannerUnavailable:false))
-    precondition(!ReplyPipeline.shouldBadge(alert,backgrounded:true,activityRequested:false,bannerUnavailable:false))
-    precondition(ReplyPipeline.shouldBadge(alert,backgrounded:true,activityRequested:false,bannerUnavailable:true))
-    precondition(!ReplyPipeline.shouldBadge(alert,backgrounded:false,activityRequested:false,bannerUnavailable:true))
-    precondition(ReplyPipeline.shouldNotify(alert,backgrounded:true,bannersAvailable:true,enabled:true))
-    precondition(!ReplyPipeline.shouldNotify(alert,backgrounded:true,bannersAvailable:false,enabled:true))
-    precondition(!ReplyPipeline.shouldNotify(alert,backgrounded:true,bannersAvailable:false,enabled:false))
-    precondition(!ReplyPipeline.shouldNotify(alert,backgrounded:true,bannersAvailable:true,enabled:false))
-    precondition(!ReplyPipeline.shouldNotify(alert,backgrounded:false,bannersAvailable:true,enabled:true))
+let ownerNote = SessionNote.voiceQuestion("Confirm order")!
+var reminderCases = 0
+for notice in [replyNote, helpNote, ownerNote, progressNote, doneNote] {
+    for mode in ReminderMode.allCases {
+        for flags in 0..<8 {
+            let backgrounded = (flags & 1) != 0
+            let islandAvailable = (flags & 2) != 0
+            let canNotify = (flags & 4) != 0
+            var attempts = 0
+            let route = ReminderRoute.choose(notice,mode:mode,backgrounded:backgrounded,canShowBanner:canNotify) {
+                attempts += 1
+                return islandAvailable
+            }
+            let shouldShow = backgrounded && mode != .quiet && notice != doneNote && notice != progressNote
+            let wantsIsland = shouldShow && mode != .banner
+            precondition(attempts == (wantsIsland ? 1 : 0))
+            if !shouldShow { precondition(route == .none) }
+            else if wantsIsland && islandAvailable { precondition(route == .island) }
+            else if canNotify && mode != .island { precondition(route == .banner) }
+            else { precondition(route == .unread) }
+            reminderCases += 1
+        }
+    }
 }
-for silent in [progressNote, doneNote] {
-    precondition(!ReplyPipeline.shouldExpandActivity(silent, backgrounded:true, sendingBanner:false))
-    precondition(!ReplyPipeline.shouldBadge(silent,backgrounded:true,activityRequested:false,bannerUnavailable:true))
-    precondition(!ReplyPipeline.shouldNotify(silent,backgrounded:true,bannersAvailable:true,enabled:true))
+precondition(reminderCases == 160)
+let prefSuite = "reminder-tests-" + UUID().uuidString
+let prefs = UserDefaults(suiteName:prefSuite)!
+precondition(ReminderMode.load(from:prefs) == .automatic)
+prefs.set(false,forKey:ReminderMode.oldKey)
+precondition(ReminderMode.load(from:prefs) == .island)
+prefs.set("unknown",forKey:ReminderMode.key)
+precondition(ReminderMode.load(from:prefs) == .island)
+for mode in ReminderMode.allCases {
+    prefs.set(mode.rawValue,forKey:ReminderMode.key)
+    precondition(ReminderMode.load(from:prefs) == mode)
 }
+prefs.removePersistentDomain(forName:prefSuite)
+var pendingInput = InputNotice()
+for interval in [917,2006,4095] {
+    let localTicket = pendingInput.reserve()
+    precondition(Duration.milliseconds(interval) < InputNotice.delay)
+    pendingInput.cancel()
+    precondition(!pendingInput.take(localTicket))
+}
+let oldTicket = pendingInput.reserve(), currentTicket = pendingInput.reserve()
+precondition(!pendingInput.take(oldTicket))
+precondition(pendingInput.take(currentTicket) && !pendingInput.take(currentTicket))
+pendingInput.delivered(at:4.5)
+precondition(!pendingInput.coalesces(progressNote,at:4.8))
+precondition(pendingInput.coalesces(replyNote,at:5.2))
+precondition(!pendingInput.coalesces(replyNote,at:5.3))
+pendingInput.delivered(at:4.5)
+precondition(!pendingInput.coalesces(ownerNote,at:5.0))
+pendingInput.delivered(at:4.5)
+pendingInput.cancel()
+precondition(!pendingInput.coalesces(replyNote,at:5.0))
+pendingInput.delivered(at:4.5)
+precondition(!pendingInput.coalesces(replyNote,at:9.0))
+print("135 160 exclusive reminder routes, migration and input coalescing passed")
 precondition(!ReplyPipeline.shouldClearNote(replyNote))
 precondition(!ReplyPipeline.shouldClearNote(helpNote))
 precondition(ReplyPipeline.shouldClearNote(progressNote))

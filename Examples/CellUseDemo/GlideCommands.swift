@@ -2,8 +2,16 @@
 import Foundation
 import CellUse
 
-// Shared text has a single background paste path, including one character.
+// Decide once for the complete command, never split a mixed string across transports.
 enum LiveText {
+    enum Route { case native, paste }
+    enum Stroke: Equatable { case character(Character), paste }
+
+    static func route(_ text: String) -> Route? {
+        guard accepts(text) else { return nil }
+        return text.utf8.allSatisfy { (0x20...0x7e).contains($0) } ? .native : .paste
+    }
+
     static func accepts(_ text: String) -> Bool {
         (1...4096).contains(text.utf8.count) &&
         !text.unicodeScalars.contains { $0.properties.generalCategory == .control ||

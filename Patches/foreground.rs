@@ -57,6 +57,10 @@ async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut Rs
         return Err(());
     }
     board.set_text(text, GENERAL_PASTEBOARD).await.map_err(|_| ())?;
+    // A successful SET can precede the foreground app's pasteboard update.
+    // Let one change propagate, then re-read the ownership and content
+    // immediately before enabling the single paste chord. Never restage.
+    sleep(Duration::from_millis(120)).await;
     let current = board.get_with_policy(GENERAL_PASTEBOARD, DataInclusionPolicy::Threshold(8192))
         .await.map_err(|_| ())?;
     if !current.owns_paste(revision, text) { return Err(()); }
@@ -80,7 +84,7 @@ async fn stage_text(adapter: &mut tcp::handle::AdapterHandle, handshake: &mut Rs
     Ok(())
 }
 
-// Discrete paste and named-key chords do not register a keyboard.
+// Printable characters, paste and named keys do not register a keyboard.
 #[path = "phone_keys.rs"]
 mod phone_keys;
 

@@ -81,7 +81,10 @@ struct GlideHome: View {
     @State private var showSignInDetails = false
     @State private var showNotifications = false
     @State private var returnedFromSession = false
-    @AppStorage(SessionNotifications.preference) private var alwaysNotify = true
+    @AppStorage(ReminderMode.key) private var reminderSelection = ""
+    @AppStorage(ReminderMode.oldKey) private var legacyNotify = true
+    private var reminderMode: ReminderMode { .resolve(reminderSelection,wasEnabled:legacyNotify) }
+    private var needsBanner: Bool { reminderMode == .banner || (reminderMode == .automatic && !SessionActivity.allowed) }
     @State private var setup = false
     @State private var localTest = false
     @State private var restoreFailed = false
@@ -323,7 +326,7 @@ struct GlideHome: View {
         live.clearSessionMessage()
         reconnect = Task { @MainActor in
             defer { reconnect = nil }
-            if checkNotifications && alwaysNotify {
+            if checkNotifications && needsBanner {
                 let settings = await UNUserNotificationCenter.current().notificationSettings()
                 guard !Task.isCancelled, phase == .active else { return }
                 if settings.authorizationStatus == .notDetermined {
@@ -622,7 +625,7 @@ struct GlideHome: View {
                               systemImage:"envelope.badge.fill")
                     }.buttonStyle(.bordered).padding(.top,10)
                 }
-                if live.active && returnedFromSession && (!alwaysNotify || !live.bannersAvailable) {
+                if live.active && returnedFromSession && needsBanner && !live.bannersAvailable {
                     Button("没收到通知？") { showNotifications = true }
                         .font(.subheadline).padding(.top,8)
                 }
@@ -867,7 +870,8 @@ struct GlideHome: View {
         }
         .sheet(isPresented:$showNotifications) {
             NavigationStack {
-                SessionNotifications()
+                SessionNotifications(inCall:live.active)
+                    .onDisappear { live.reminderSettingsChanged() }
                     .toolbar { Button("完成") { showNotifications = false } }
             }.presentationDetents([.medium,.large])
         }
@@ -891,7 +895,7 @@ struct GlideHome: View {
                 if finishingSetup {
                     NotificationSetup { setup = false }
                 } else {
-                    PhoneSetup(model:model,continueToNotifications:account.signedIn ? { finishingSetup = true } : nil)
+                    PhoneSetup(model:model,continueToNotifications:account.signedIn && needsBanner ? { finishingSetup = true } : nil)
                 }
             }
         }
@@ -941,6 +945,7 @@ struct GlideHome: View {
             SkydiveLaunch.shared.preparationChanged(busy)
         }
         .onChange(of:SkydiveLaunch.shared.pending,initial:true) { _,_ in handleShortcut() }
+        .onChange(of:reminderSelection) { _, _ in live.reminderSettingsChanged() }
         .onChange(of:phase,initial:true) { _, phase in
             if phase == .active {
                 live.returnedToApp()
@@ -1039,7 +1044,7 @@ private struct SkydiveSettings: View {
                 Section { MicGainControl(live:live) }
                 Section("助手文字输入") {
                     Label("后台整段输入",systemImage:"text.cursor")
-                    Text("你可以随时点输入框手打。助手只向当前聚焦的输入框粘贴，不占用屏幕键盘。若系统询问是否允许粘贴，请本人决定。")
+                    Text("你可以随时点输入框手打。助手在后台向当前输入框写入。英文、数字和常用网址使用原生按键。中文、表情和混合文字整段粘贴。若系统询问是否允许粘贴，请本人决定。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
@@ -1105,7 +1110,9 @@ private struct SkydiveSettings: View {
                     }
                 }
                 Section {
-                    NavigationLink { SessionNotifications() } label: {
+                    NavigationLink {
+                        SessionNotifications(inCall:live.active).onDisappear { live.reminderSettingsChanged() }
+                    } label: {
                         settingLabel("通知", icon: "bell.fill", color: .red)
                     }
                     NavigationLink { MicrophoneCheck() } label: {
@@ -1123,7 +1130,7 @@ private struct SkydiveSettings: View {
                     Text("通过当前本机通道测试屏幕采集、轻点、滑动和输入，不会启动 ChatGPT 会话。")
                 }
                 Section("剪贴板") {
-                    Text("为粘贴长文本或表情符号，Skydive 会在这台 iPhone 上暂存剪贴板内容。除非你复制了新内容，否则会尝试恢复原内容。")
+                    Text("为写入中文、混合文字或表情符号，Skydive 会在这台 iPhone 上暂存剪贴板内容。除非你复制了新内容，否则会尝试恢复原内容。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -1414,7 +1421,7 @@ struct PhoneTapCheck: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var target = ProbeTargetControl()
-    @AppStorage("practice.lastResult.134") private var lastCheck = "未测试"
+    @AppStorage("practice.lastResult.135") private var lastCheck = "未测试"
     @State private var sample = ""
     @State private var checkingText = false
     @FocusState private var fieldFocused: Bool
@@ -1452,7 +1459,7 @@ struct PhoneTapCheck: View {
                             .font(.title.bold())
                         if !passed {
                             Text(running ? "Skydive 会自动读取此验证码，无需手动输入。"
-                                         : "保持竖屏，请勿触摸。Skydive 将轻点图标、向右滑动并通过剪贴板整段输入三位随机数字。")
+                                         : "保持竖屏，请勿触摸。Skydive 将轻点图标、向右滑动并检查英文、数字和中文输入。")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -1465,8 +1472,9 @@ struct PhoneTapCheck: View {
                             .background(.background, in: RoundedRectangle(cornerRadius: 16))
                     }
                     if checkingText {
-                        TextField("随机数字测试",text:$sample)
-                            .keyboardType(.asciiCapableNumberPad)
+                        TextField("后台输入测试",text:$sample)
+                            .keyboardType(.default)
+                            .textInputAutocapitalization(.never)
                             .textFieldStyle(.roundedBorder)
                             .focused($fieldFocused)
                             .autocorrectionDisabled()
@@ -1564,21 +1572,30 @@ struct PhoneTapCheck: View {
         try await Task.sleep(for:.milliseconds(550))
         let visibleOnFocus = softwareKeyboardVisible
         SupportTrace.log(.touch,"聚焦后观察屏幕键盘",.info,[.state:visibleOnFocus ? 1 : 0])
-        let digits = String(Int.random(in:100...999))
+        let code = "aZ:" + String(Int.random(in:100...999)) + "/"
         guard valid(), fieldFocused, sample.isEmpty else { throw CancellationError() }
-        lastCheck = "轻点和滑动通过，后台输入未确认"
-        try await PairedLauncher.withStagedText(digits) {
-            guard valid(), fieldFocused, sample.isEmpty else { throw CancellationError() }
-            try await KeyRelease.send {
-                try await device.command(.keyTap(.character("v"),modifiers:[.command]))
+        lastCheck = "轻点和滑动通过，英文数字输入未确认"
+        for (part,prefix) in [(code,""),("中文🪂",code)] {
+            let expected = prefix + part
+            guard valid(), fieldFocused, sample == prefix else { throw CancellationError() }
+            try await BackgroundText.write(part,valid:{
+                valid() && fieldFocused && expected.hasPrefix(sample)
+            },send:{ stroke in
+                try await device.command(stroke.phoneCommand)
+            },observe:{
+                for _ in 0..<50 where sample != expected {
+                    guard valid(), fieldFocused, expected.hasPrefix(sample) else { return false }
+                    try await Task.sleep(for:.milliseconds(50))
+                }
+                let matched = valid() && fieldFocused && sample == expected
+                SupportTrace.log(.touch,prefix.isEmpty ? "原生输入自检核对" : "中文输入自检核对",
+                                 matched ? .info : .warning,[.confirmed:matched ? 1 : 0])
+                return matched
+            })
+            if prefix.isEmpty {
+                lastCheck = "英文数字通过，中文和表情输入未确认"
+                status = "正在核对中文和表情…"
             }
-            for _ in 0..<40 where sample != digits {
-                guard valid(), fieldFocused else { throw CancellationError() }
-                try await Task.sleep(for:.milliseconds(50))
-            }
-            let matched = valid() && fieldFocused && sample == digits
-            SupportTrace.log(.touch,"后台输入自检核对",matched ? .info : .warning,[.confirmed:matched ? 1 : 0])
-            guard matched else { throw CancellationError() }
         }
         try await Task.sleep(for:.milliseconds(300))
         guard valid(), fieldFocused else { throw CancellationError() }
@@ -1652,10 +1669,10 @@ struct PhoneTapCheck: View {
                     try await checkSwipeAndKeys()
                     passed = true
                     lastCheck = "三项通过"
-                    status = keyboardObserved ? "轻点、滑动和后台粘贴均通过。测试框聚焦和输入后均检测到屏幕键盘。"
-                        : "轻点、滑动和后台粘贴均通过。本次未能确认屏幕键盘持续显示。"
+                    status = keyboardObserved ? "轻点、滑动、后台英文数字及中文表情输入通过。测试框聚焦和输入后均检测到屏幕键盘。"
+                        : "轻点、滑动、后台英文数字及中文表情输入通过。本次未能确认屏幕键盘持续显示。"
                 } catch is PairedLauncher.PasteError {
-                    status = "轻点和滑动通过。未能准备剪贴板，没有输入或重试。"
+                    status = "英文数字通过，中文整段输入未确认。未重放操作。"
                 } catch {
                     status = interrupted ? "已中断，未重放操作。" : lastCheck + "。未重放操作。"
                 }

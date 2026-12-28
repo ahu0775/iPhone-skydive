@@ -64,7 +64,66 @@ enum GlideReport {
             fatalError()
         } catch PairedLauncher.PasteError.unavailable { precondition(attempts == 1) }
         precondition(skydive_launch_poll(2,false) == -1)
-        print("134 one paste per request, no key fallback, keep staging until observed, cancel and no replay passed")
+        print("135 one paste per request, no key fallback, keep staging until observed, cancel and no replay passed")
+        let printable = String((32...126).map { Character(UnicodeScalar($0)!) })
+        for input in ["!clipboard-disabled","https://test.example/Ab?x=1&y=Two#top","007"," ","X",printable] {
+            var native = "", starts = 0, observations = 0
+            try await BackgroundText.write(input,valid:{ true },started:{ route in
+                starts += 1
+                precondition(route == .native)
+            },send:{ stroke in
+                guard case .character(let letter) = stroke else { fatalError("ASCII used clipboard") }
+                native.append(letter)
+            },observe:{
+                observations += 1
+                return native == input
+            })
+            precondition(native == input && starts == 1 && observations == 1)
+        }
+        for input in ["中","e\u{301}","012中文+EN🪂",String(repeating:"🪂",count:1024)] {
+            var commands: [LiveText.Stroke] = []
+            try await BackgroundText.write(input,valid:{ true },started:{ precondition($0 == .paste) },
+                send:{ commands.append($0) },observe:{ skydive_launch_poll(2,false) == 1 })
+            precondition(commands == [.paste] && skydive_launch_poll(2,false) == -1)
+        }
+        for input in ["","!中文","a\tb","a\nb","a\u{2029}",String(repeating:"a",count:4097)] {
+            do {
+                try await BackgroundText.write(input,valid:{ true },send:{ _ in fatalError() },observe:{ fatalError() })
+                fatalError("invalid or rejected text")
+            } catch {}
+        }
+        for reason in ["focus","page","cancel","key","unconfirmed","expired"] {
+            var count = 0, observations = 0
+            do {
+                try await BackgroundText.write("abcd",valid:{ reason != "expired" && (reason != "focus" || count < 2) },
+                    samePage:{ reason != "page" || count < 2 },send:{ stroke in
+                        guard case .character = stroke else { fatalError("unexpected retry") }
+                        count += 1
+                        if count == 2 {
+                            if reason == "key" { throw GlideError("write rejected") }
+                            if reason == "cancel" { throw CancellationError() }
+                        }
+                    },observe:{
+                        observations += 1
+                        return false
+                    })
+                fatalError()
+            } catch {
+                precondition(count == (reason == "expired" ? 0 : (reason == "unconfirmed" ? 4 : 2)))
+                precondition(observations == (reason == "unconfirmed" ? 1 : 0))
+            }
+        }
+        for changed in [true,false] {
+            var sends = 0
+            do {
+                try await BackgroundText.write("中文🪂",valid:{ true },samePage:{ !changed },
+                    send:{ _ in sends += 1 },observe:{ false })
+                fatalError()
+            } catch {
+                precondition(sends == (changed ? 0 : 1) && skydive_launch_poll(2,false) == -1)
+            }
+        }
+        print("135 native ASCII, one mixed paste, focus, page, cancellation and partial write checks passed")
         let result = try await PairedLauncher().openApp(.clock) { true }
         precondition(result.0)
         for cancel in [false, true] {

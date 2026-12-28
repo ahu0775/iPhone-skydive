@@ -15,7 +15,7 @@ struct NotificationSetup: View {
                 VStack(spacing:12) {
                     Text("能帮我一下吗？👋")
                         .font(.largeTitle.bold()).tracking(-0.7).accessibilityAddTraits(.isHeader)
-                    Text("使用其他应用时也能收到回复和协助请求。若想在专注模式下看到通知，请在专注模式设置中允许 Skydive 通知。")
+                    Text("在其他应用里也能收到回复和协助请求。你可以在设置里选择灵动岛、通知横幅或不弹出。同一条消息只用一种提醒方式。")
                         .foregroundStyle(.secondary).lineSpacing(3)
                         .fixedSize(horizontal:false,vertical:true)
                 }
@@ -87,15 +87,28 @@ extension View {
 }
 
 struct SessionNotifications: View {
-    static let preference = "skyphone.alwaysNotify"
+    let inCall: Bool
+    init(inCall: Bool = false) { self.inCall = inCall }
+
+    static var preferred: Bool {
+        let mode = ReminderMode.load()
+        return mode == .banner || (mode == .automatic && !SessionActivity.allowed)
+    }
+
     private static let testNotificationID = "skyphone-test"
-    static var preferred: Bool { UserDefaults.standard.object(forKey:preference) as? Bool ?? true }
+    static func clearTest() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers:[testNotificationID])
+        center.removeDeliveredNotifications(withIdentifiers:[testNotificationID])
+    }
 
     static func canShowBanner(_ settings: UNNotificationSettings) -> Bool {
         settings.authorizationStatus == .authorized && settings.alertSetting == .enabled && settings.alertStyle != .none
     }
 
-    @AppStorage(Self.preference) private var enabled = true
+    @AppStorage(ReminderMode.key) private var stored = ""
+    @AppStorage(ReminderMode.oldKey) private var legacy = true
+    private var mode: ReminderMode { .resolve(stored,wasEnabled:legacy) }
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @State private var explainNotifications = false
@@ -108,17 +121,44 @@ struct SessionNotifications: View {
     var body: some View {
         List {
             Section {
-                Toggle("会话通知", isOn: Binding(
-                    get: { enabled },
+                Picker("文字提醒方式", selection: Binding<ReminderMode>(
+                    get: { mode },
                     set: { value in
-                        if value { request(test:false) }
-                        else { enabled = false }
+                        guard value != mode else { return }
+                        Self.clearTest()
+                        requestID = nil
+                        pendingTest = false
+                        testNeedsCheck = false
+                        message = ""
+                        stored = value.rawValue
+                        if value == .banner || (value == .automatic && !SessionActivity.allowed) {
+                            request(test:false)
+                        }
                     }
-                ))
-                Button("发送测试通知") { request(test:true) }
+                )) {
+                    ForEach(ReminderMode.allCases,id:\.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("文字提醒方式")
+            } footer: {
+                Text(mode.detail + " 选择自动保存。切换方式不改变语音、字幕和消息记录。")
+            }
+            Section {
+                if mode.canUseBanner && !inCall {
+                    Button("发送测试通知") { request(test:true) }
+                }
                 if !message.isEmpty { Text(message).font(.subheadline) }
             } footer: {
-                Text("通知中心仅保留最新的回复或协助请求。返回 Skydive 或结束会话后将清除。锁定屏幕上可能会显示预览。关闭后仅通过实时活动提醒。")
+                if mode.canUseBanner {
+                    Text(inCall ? "会话中可以切换提醒方式。结束会话后可发送测试通知。" :
+                         "通知中心只保留最新的会话横幅，返回或结束会话时清除。锁定屏幕可能显示预览。")
+                } else if mode == .island {
+                    Text("是否展开由 iOS 决定。关闭实时活动后将不会收到顶部文字提醒。")
+                }
             }
             .disabled(requestID != nil)
             .task(id:requestID) {
@@ -129,7 +169,7 @@ struct SessionNotifications: View {
                 message = "仍在等待 iOS 响应。请在设置中检查通知权限后重试。"
                 blocked = true
             }
-            if blocked {
+            if blocked && mode.canUseBanner {
                 Section {
                     Button("打开通知设置") {
                         if let url = URL(string:UIApplication.openNotificationSettingsURLString) {
@@ -161,7 +201,7 @@ struct SessionNotifications: View {
             if delivered.contains(where: { $0.request.identifier == Self.testNotificationID }) {
                 message = "测试通知已送达通知中心。如果专注模式已开启却没看到横幅，请在“设置 → 专注模式 → 当前模式 → App”中允许 Skydive。"
             } else {
-                message = "通知中心没有找到测试通知。你可以关闭“会话通知”，改用实时活动提醒。"
+                message = "通知中心没有找到测试通知。可以选择“仅灵动岛”或检查通知权限。"
             }
         }
     }
@@ -191,7 +231,7 @@ struct SessionNotifications: View {
                 SupportTrace.log(.alert,"通知权限检查返回",blocked ? .warning : .info,
                     [.accepted:allowed ? 1 : 0,.available:blocked ? 0 : 1])
                 guard !blocked else { return }
-                guard test else { enabled = true; return }
+                guard test, !inCall, mode.canUseBanner else { return }
                 let content = UNMutableNotificationContent()
                 content.interruptionLevel = .active
                 content.title = "Skydive"
@@ -202,7 +242,7 @@ struct SessionNotifications: View {
                     identifier:Self.testNotificationID, content:content,
                     trigger:UNTimeIntervalNotificationTrigger(timeInterval:5,repeats:false)
                 ))
-                guard requestID == id else { return }
+                guard requestID == id, !inCall, mode.canUseBanner else { Self.clearTest(); return }
                 SupportTrace.log(.alert,"测试通知已提交，等待人工核对")
                 testNeedsCheck = true
                 message = "请立即切换到其他应用。测试通知将在 5 秒后发送。"

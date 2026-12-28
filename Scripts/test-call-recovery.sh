@@ -35,7 +35,7 @@ import Foundation
                 precondition(allowed == (count == 1 && flags == 10))
             }
         }
-        print("134 transient recovery beyond 12 errors and 48 hangup cases passed")
+        print("135 transient recovery beyond 12 errors and 48 hangup cases passed")
 
         var times = [ContinuousClock.Instant]()
         var ids = [Int]()

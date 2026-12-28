@@ -109,7 +109,7 @@ import Foundation
         precondition(SessionNote.ink(["type":"computer.label","text":"[confirm] "]) == nil)
         precondition(!SessionNote.ink(["type":"computer.label","text":"普通登录"])!.isVoiceQuestion)
         precondition(SessionNote.voiceQuestion(String(repeating:"示",count:100))!.text.contains("简短"))
-        precondition(ReplyPipeline.shouldNotify(prompt,backgrounded:true,bannersAvailable:true,enabled:true))
+        precondition(ReminderRoute.choose(prompt,mode:.banner,backgrounded:true,canShowBanner:true,tryIsland:{ fatalError() }) == .banner)
         precondition(!ReplyPipeline.shouldClearNote(prompt))
         let click = ["command":["type":"computer.click"]]
         precondition(SessionNote.asksInBatch([click,["command":label]]))

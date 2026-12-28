@@ -45,7 +45,7 @@ def check(tmp):
     else:
         if standalone:
             raise AssertionError("no installed iOS 27 iPhone runtime")
-        print("134 simulator capability unavailable: no installed iOS 27 iPhone runtime")
+        print("135 simulator capability unavailable: no installed iOS 27 iPhone runtime")
         return
     bundle = "org.example.SkydiveCaptionCheck"
     receipt = "SkydiveCaption-" + uuid.uuid4().hex + ".txt"
@@ -118,17 +118,17 @@ import AVKit
         data = Path(next(row["dataPath"] for row in records if row["udid"] == device))
         if data.name != "data" or data.parent.name != device:
             raise AssertionError("unexpected disposable simulator data path")
-        print("134 simulator: booting disposable iPhone",flush=True)
+        print("135 simulator: booting disposable iPhone",flush=True)
         # Do not pipe bootstatus through check_output. A launched subprocess can
         # inherit the descriptor and hold it open after the boot command exits.
         subprocess.run(["xcrun","simctl","bootstatus",device,"-b"],
                        stdout=subprocess.DEVNULL, check=True,timeout=420 if standalone else 100)
-        print("134 simulator: boot completed",flush=True)
+        print("135 simulator: boot completed",flush=True)
         sim("install",device,app,timeout=310 if standalone else 60)
         # The launch command can wait on SpringBoard long after the app has
         # opened. Judge the fresh container by its atomic application receipt.
         assert receipt_path(data,receipt) is None, "fresh simulator already has a result"
-        print("134 simulator: launching probe and waiting for its UI receipt",flush=True)
+        print("135 simulator: launching probe and waiting for its UI receipt",flush=True)
         client = subprocess.Popen(["xcrun","simctl","launch",device,bundle],stdout=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + (540 if standalone else 60)
@@ -139,11 +139,11 @@ import AVKit
                     value = result.read_text().strip()
                     if value == "launched":
                         if not launched:
-                            print("134 simulator: SwiftUI task started",flush=True)
+                            print("135 simulator: SwiftUI task started",flush=True)
                         launched = True
                     elif value in ("supported","unsupported"):
-                        print("134 simulator UIKit paste, subsequent edit, refocus and receipt passed (no hardware HID)",flush=True)
-                        print("134 simulator inline call view and cleanup passed. PiP capability:",value,flush=True)
+                        print("135 simulator UIKit paste, subsequent edit, refocus and receipt passed (no hardware HID)",flush=True)
+                        print("135 simulator inline call view and cleanup passed. PiP capability:",value,flush=True)
                         return
                     else:
                         raise AssertionError("simulator caption check failed: " + value[:32])
@@ -160,11 +160,11 @@ import AVKit
                     client.wait(timeout=10)
         if standalone:
             raise AssertionError("no result from probe app")
-        print("134 simulator capability unavailable: test app did not report")
+        print("135 simulator capability unavailable: test app did not report")
     finally:
         try:
             if standalone:
-                print("134 simulator: removing disposable simulator",flush=True)
+                print("135 simulator: removing disposable simulator",flush=True)
             subprocess.run(["xcrun","simctl","shutdown",device],check=False,timeout=90 if standalone else 30)
         finally:
             sim("delete",device,timeout=120 if standalone else 60)
@@ -173,6 +173,6 @@ if os.getenv("GITHUB_ACTIONS") == "true":
     try:
         check(Path(sys.argv[1]))
     except (subprocess.SubprocessError, OSError) as exc:
-        print("134 simulator capability unavailable:",type(exc).__name__,getattr(exc,"cmd",[])[:3])
+        print("135 simulator capability unavailable:",type(exc).__name__,getattr(exc,"cmd",[])[:3])
         if standalone:
             raise

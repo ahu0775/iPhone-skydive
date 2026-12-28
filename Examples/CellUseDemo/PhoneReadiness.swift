@@ -18,7 +18,7 @@ import UserNotifications
     @State private var showPhone = false
     @State private var showTest = false
     @AppStorage("glide.connectedOnce") private var returning = false
-    @AppStorage("practice.lastResult.134") private var lastCheck = "未测试"
+    @AppStorage("practice.lastResult.135") private var lastCheck = "未测试"
 
     private func refresh() async {
         switch AVAudioApplication.shared.recordPermission {
@@ -49,7 +49,9 @@ import UserNotifications
                         defer { asking = false }
                         _ = await AVAudioApplication.requestRecordPermission()
                         guard !live.active else { return }
-                        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
+                        if SessionNotifications.preferred {
+                            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])
+                        }
                         await refresh()
                     }
                 }.disabled(asking)
@@ -57,7 +59,7 @@ import UserNotifications
                     if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) }
                 }
             } header: { Text("1 · 授权") } footer: {
-                Text("麦克风用于语音指令。通知用于接收提示。联网检测时按系统提示允许本地网络。屏幕共享仍须本人每次确认。")
+                Text("麦克风用于语音指令。使用通知横幅时才申请通知权限。联网检测时按系统提示允许本地网络。屏幕共享仍须本人每次确认。")
             }
             Section {
                 LabeledContent("ChatGPT", value: account.signedIn ? "已登录" : "未登录")

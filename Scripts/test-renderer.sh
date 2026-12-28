@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")/.."
-swiftc -frontend -parse Examples/CellUseDemo/{GlideLive,GlideHome,SessionPromptView,PhoneReadiness,GlideAccount,AppLink,GlideCommands,SessionCheck,SessionPrompt,AudioHealth,CallRecovery,SkydiveRenderer,TypingObservation}.swift
+swiftc -frontend -parse Examples/CellUseDemo/{GlideLive,GlideHome,SessionPromptView,PhoneReadiness,GlideAccount,AppLink,GlideCommands,SessionCheck,SessionPrompt,AudioHealth,CallRecovery,SkydiveRenderer,TypingObservation,SessionActivity,SessionNotifications,ReplyPipeline,PhoneKeys}.swift
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/check.swift" <<'SWIFT'
@@ -66,7 +66,9 @@ import Foundation
         precondition(!window.inspect(sent+0.29,changed:12))
         precondition(window.inspect(sent+0.54,changed:12))
         precondition(window.inspect(sent+0.90,changed:1))
-        precondition(!window.inspect(sent+1.65,changed:5))
+        precondition(!window.inspect(sent+1.25,changed:5))
+        precondition(window.inspect(sent+1.65,changed:5))
+        precondition(!window.inspect(sent+2.2,changed:5))
         for value in ["我能手动输入","Café","7","hello world","🪂"] {
             let label = Line(text:"Search",y:0.44)
             let typed = Line(text:value,y:0.45)
@@ -87,7 +89,30 @@ import Foundation
         }
         precondition(TypingObservation.matches("é",before:[],after:[Line(text:"e\u{301}",y:0.42)],target:nil))
         precondition(!TypingObservation.matches(" ",before:[],after:[Line(text:"a b",y:0.42)],target:nil))
-        print("134 unchanged 94ms, delayed change, stale/hidden field, existing text and no duplicate submit passed")
+        print("135 unchanged 94ms, delayed change, stale/hidden field, existing text and no duplicate submit passed")
+        let url = "https://example.test/"
+        let limit = TypingObservation.fieldLimit(keyboardTop:0.667,aspect:0.46)
+        precondition(limit > 0.58 && limit < 0.627)
+        let field = Line(text:"https://example.test",y:0.537)
+        let candidate = Line(text:url,y:0.627)
+        let prior = Line(text:"Search",y:0.537)
+        for y: CGFloat? in [nil,0.54,0.84] {
+            precondition(!TypingObservation.matches(url,before:[prior],after:[prior,candidate],target:y,limit:limit))
+            precondition(TypingObservation.matches(url,before:[prior],after:[field,candidate],target:y,limit:limit))
+            precondition(!TypingObservation.matches(url,before:[field],after:[field,candidate],target:y,limit:limit))
+            precondition(!TypingObservation.matches(url,before:[],after:[Line(text:url+"x",y:0.54)],target:y,limit:limit))
+        }
+        precondition(!TypingObservation.matches("https://example.test/path/",before:[],
+                     after:[Line(text:"https://example.test/path",y:0.54)],target:0.55))
+        let first = picture(false)
+        var page = TypingPage(image:first,time:sent)!
+        precondition(page.accepts(first,time:sent))
+        precondition(page.accepts(picture(true),time:sent+0.1))
+        precondition(!page.accepts(inputImage("Different Page"),time:sent+0.2))
+        precondition(!page.accepts(first,time:sent+0.3))
+        var stale = TypingPage(image:first,time:sent)!
+        precondition(!stale.accepts(first,time:sent-1))
+        print("135 field-only URL receipt, clipboard strip exclusion and page change checks passed")
         // Also run Vision itself, separately from deterministic matching tests.
         let reader = TypingReader()
         let old = inputImage("Search")
@@ -98,9 +123,9 @@ import Foundation
         let diagnostic = await reader.outcome
         if visible {
             precondition(diagnostic == .confirmed)
-            print("134 Vision synthetic field readback passed")
+            print("135 Vision synthetic field readback passed")
         } else {
-            print("134 Vision synthetic status",diagnostic)
+            print("135 Vision synthetic status",diagnostic)
             // A missing host inference engine must never generate a positive
             // receipt. An available engine that misreads our example is a failure.
             precondition(diagnostic == .unavailable)
@@ -121,7 +146,7 @@ import Foundation
             }
         }
         precondition(ScreenSample.keyboardRows(width:600,height:1200) { _,_ in 125 } == nil)
-        print("134 light/dark keyboard bands, regular grid and blank exclusions passed")
+        print("135 light/dark keyboard bands, regular grid and blank exclusions passed")
     }
     static func main() async {
         testRows()

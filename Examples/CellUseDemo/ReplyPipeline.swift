@@ -118,20 +118,95 @@ struct IslandDispatchState: Sendable {
     }
 }
 
+// New selections take precedence over 134's "session notifications" toggle.
+// A person who disabled banners must not receive them after an update.
+enum ReminderMode: String, CaseIterable, Sendable {
+    case automatic, island, banner, quiet
+    static let key = "skydive.session.reminderMode.v1"
+    static let oldKey = "skyphone.alwaysNotify"
+
+    static func resolve(_ stored: String, wasEnabled: Bool) -> Self {
+        Self(rawValue:stored) ?? (wasEnabled ? .automatic : .island)
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Self {
+        resolve(defaults.string(forKey:key) ?? "",wasEnabled:defaults.object(forKey:oldKey) as? Bool ?? true)
+    }
+
+    var title: String {
+        switch self {
+        case .automatic: "灵动岛优先"
+        case .island: "仅灵动岛"
+        case .banner: "仅通知横幅"
+        case .quiet: "不弹出"
+        }
+    }
+
+    var canUseBanner: Bool { self == .automatic || self == .banner }
+    var detail: String {
+        switch self {
+        case .automatic: "先请求灵动岛提醒。无法使用实时活动时，才尝试发一条通知横幅。"
+        case .island: "只通过实时活动提示。如果无法使用，可回到应用查看。"
+        case .banner: "只发通知横幅。灵动岛保留通话状态，不显示答复正文。"
+        case .quiet: "不发会话横幅，也不展开灵动岛。通话状态、语音和已开启的字幕小窗保留。"
+        }
+    }
+}
+
+enum ReminderRoute: Equatable, Sendable {
+    case none, island, banner, unread
+
+    // A single decision replaces independent banner and ActivityKit flags.
+    // A successful ActivityKit submission does not tell us if iOS expanded it.
+    // Never guess based on a timer and send a second alert.
+    static func choose(_ note: SessionNote, mode: ReminderMode, backgrounded: Bool,
+                       canShowBanner: Bool, tryIsland: () -> Bool) -> Self {
+        guard note.needsAlert, backgrounded, mode != .quiet else { return .none }
+        if mode != .banner, tryIsland() { return .island }
+        if mode.canUseBanner && canShowBanner { return .banner }
+        return .unread
+    }
+}
+
+// Delay only the local input fallback. A real reply, owner question, new
+// action or lifecycle transition invalidates this ticket immediately.
+struct InputNotice: Sendable {
+    static let delay: Duration = .milliseconds(4500)
+    private var ticket: UUID?
+    private var deliveredUntil = -Double.infinity
+
+    // A slow assistant response can arrive after the local hint has already
+    // gone to the system. Coalesce the first ordinary answer while that hint
+    // is still expanded, never a voice confirmation or a new action.
+    mutating func delivered(at now: Double) {
+        deliveredUntil = now + IslandDispatchState.alertHoldDuration
+    }
+
+    mutating func coalesces(_ note: SessionNote, at now: Double) -> Bool {
+        guard note.needsAlert else { return false }
+        defer { deliveredUntil = -Double.infinity }
+        return !note.isVoiceQuestion && now < deliveredUntil
+    }
+
+    mutating func reserve() -> UUID {
+        let id = UUID()
+        ticket = id
+        return id
+    }
+
+    mutating func cancel() {
+        ticket = nil
+        deliveredUntil = -Double.infinity
+    }
+
+    mutating func take(_ id: UUID) -> Bool {
+        guard id == ticket else { return false }
+        ticket = nil
+        return true
+    }
+}
+
 enum ReplyPipeline {
-    static func shouldExpandActivity(_ note: SessionNote, backgrounded: Bool, sendingBanner: Bool) -> Bool {
-        backgrounded && note.needsAlert && (note.kind == .help || !sendingBanner)
-    }
-
-    static func shouldBadge(_ note: SessionNote, backgrounded: Bool, activityRequested: Bool,
-                            bannerUnavailable: Bool) -> Bool {
-        backgrounded && note.needsAlert && !activityRequested && bannerUnavailable
-    }
-
-    static func shouldNotify(_ note: SessionNote, backgrounded: Bool, bannersAvailable: Bool, enabled: Bool) -> Bool {
-        backgrounded && note.needsAlert && enabled && bannersAvailable
-    }
-
     static func receive(_ entry: SavedReply, into items: inout [SavedReply], persist: ([SavedReply]) -> Void) {
         // The command layer already filters replayed IDs. A new question can
         // legitimately have the same answer, even within a few seconds.

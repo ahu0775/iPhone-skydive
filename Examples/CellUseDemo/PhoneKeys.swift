@@ -25,3 +25,12 @@ extension LiveKey {
         }
     }
 }
+
+extension LiveText.Stroke {
+    var phoneCommand: DeviceCommand {
+        switch self {
+        case .character(let value): .keyTap(.character(value), modifiers:[])
+        case .paste: .keyTap(.character("v"), modifiers:[.command])
+        }
+    }
+}

@@ -26,6 +26,12 @@ import UIKit
         }
         guard field.becomeFirstResponder() else { return "no-focus" }
         try? await Task.sleep(for:.milliseconds(650))
+        // UIKit-only: the native command map and transport completions are
+        // tested separately. This does not claim to inject hardware events.
+        let address = "https://example.test/Ab?x=123&y=A#top"
+        for letter in address { field.insertText(String(letter)) }
+        guard field.text == address && field.isFirstResponder else { return "address" }
+        field.text = ""
         let expected = "测试 007 Café 🪂"
         let pasteboard = UIPasteboard.general
         pasteboard.setItems([["public.utf8-plain-text":expected]],options:[.localOnly:true])

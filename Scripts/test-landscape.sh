@@ -92,7 +92,21 @@ for phase in [InputPhase.press,.release] {
     let translated = try NativeKeyboardMap.translate(chord)
     precondition(translated.usage == 0x19 && translated.modifiers.rawValue == 8 && translated.phase == phase)
 }
-print("134 native phone keyboard mapping and release edges passed")
+var mappings: Set<Int> = []
+for code in 32...126 {
+    let character = Character(UnicodeScalar(code)!)
+    let command = LiveText.Stroke.character(character).phoneCommand
+    precondition(command == .keyTap(.character(character),modifiers:[]))
+    let press = try NativeKeyboardMap.translate(KeyCommand(key:.character(character),phase:.press,modifiers:[]))
+    let up = try NativeKeyboardMap.translate(KeyCommand(key:.character(character),phase:.release,modifiers:[]))
+    precondition(press.usage == up.usage && press.modifiers == up.modifiers && up.phase == .release)
+    precondition(press.modifiers.isEmpty || press.modifiers == .shift)
+    precondition(mappings.insert(Int(press.usage)*256+Int(press.modifiers.rawValue)).inserted)
+}
+precondition(mappings.count == 95)
+precondition(LiveText.Stroke.paste.phoneCommand == .keyTap(.character("v"),modifiers:[.command]))
+print("135 native phone keyboard mapping and release edges passed")
+print("135 95 distinct printable mappings and one paste chord passed")
 SWIFT
 swiftc -swift-version 6 -I "$tmp" -L "$tmp" -lCellUse -lDeviceHubCore -Xlinker -rpath -Xlinker "$tmp" \
     "$core/../DeviceHubTransport/NativeKeyboardMap.swift" Examples/CellUseDemo/{GlideCommands,PhoneKeys}.swift "$tmp/main.swift" -o "$tmp/phone-keys"
