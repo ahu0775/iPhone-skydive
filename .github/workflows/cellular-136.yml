@@ -1,0 +1,110 @@
+name: Build Skydive cellular test 136
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_build:
+        description: "Build the unsigned Personal test IPA on a standard macOS runner in this public fork."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skyphone-cellular-test-136
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: inputs.confirm_build && github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Apply reviewed cellular test patch
+        run: |
+          set -euo pipefail
+          echo '4dcd353cff4302fbf75add19c43cdadff15ebd1ed9c32e3b38064325a1978a58  cellular-136.txt' | shasum -a 256 -c -
+          git apply --check cellular-136.txt
+          git apply cellular-136.txt
+          git diff --check
+      - name: Verify Chinese UI and permissions
+        run: |
+          python3 Scripts/check-shadowrocket.py
+          python3 Scripts/test-support.py
+          python3 Scripts/test-bootstrap.py
+      - name: Prepare build tools
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v rg >/dev/null || brew install ripgrep
+          if ! command -v rustup >/dev/null; then
+            brew install rustup
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check prompt options and on-device log storage
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          bash Scripts/test-session-options.sh
+          bash Scripts/test-support-log.sh
+          bash Scripts/test-ddi-prefetch.sh
+      - name: Verify pinned developer image downloads on macOS
+        continue-on-error: true
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+        run: bash Scripts/test-ddi-prefetch.sh --live
+      - name: Verify cellular regression reproduces on original code
+        run: |
+          set -euo pipefail
+          git apply -R --include=Examples/CellUseDemo/GlideReconnect.swift cellular-136.txt
+          set +e
+          bash Scripts/test-reconnect.sh > "$RUNNER_TEMP/cellular-regression-before.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/cellular-regression-before.log"
+          git apply --include=Examples/CellUseDemo/GlideReconnect.swift cellular-136.txt
+          test "$status" -ne 0
+          grep -F 'cellular retry discarded verified reflector' "$RUNNER_TEMP/cellular-regression-before.log"
+      - name: Test route selection, recovery and authentication
+        run: bash Scripts/test-route-compatibility.sh
+      - name: Build Personal Team IPA without signing credentials
+        id: release
+        run: bash Scripts/build-macos.sh personal
+      - name: Verify archive and generate checksum
+        id: archive
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD > .build/BUILD-INFO.txt
+          shasum -a 256 cellular-136.txt >> .build/BUILD-INFO.txt
+          xcodebuild -version >> .build/BUILD-INFO.txt
+          xcrun --sdk iphoneos --show-sdk-version >> .build/BUILD-INFO.txt
+          xcrun swiftc --version >> .build/BUILD-INFO.txt
+          build=$(plutil -extract CFBundleVersion raw Config/Info.plist)
+          [[ "$build" =~ ^[0-9]+$ ]]
+          personal="Skydive-zh-Hans-${build}-Personal-unsigned.ipa"
+          cd .build
+          unzip -tq cell-use-demo-unsigned.ipa
+          mv cell-use-demo-unsigned.ipa "$personal"
+          shasum -a 256 "$personal" > SHA256SUMS
+          echo "personal=$personal" >> "$GITHUB_OUTPUT"
+      - name: Save unsigned IPA for local signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Skydive-zh-Hans-unsigned
+          path: |
+            .build/${{ steps.archive.outputs.personal }}
+            .build/BUILD-INFO.txt
+            .build/SHA256SUMS
+          include-hidden-files: true
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
