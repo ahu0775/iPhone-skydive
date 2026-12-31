@@ -1,0 +1,179 @@
+diff --git a/Config/Activity.plist b/Config/Activity.plist
+index d36b35c..350e822 100644
+--- a/Config/Activity.plist
++++ b/Config/Activity.plist
+@@ -11,7 +11,7 @@
+   <key>CFBundleLocalizations</key><array><string>zh-Hans</string></array>
+   <key>CFBundleDisplayName</key><string>Skydive</string>
+   <key>CFBundleShortVersionString</key><string>0.30.0</string>
+-  <key>CFBundleVersion</key><string>135</string>
++  <key>CFBundleVersion</key><string>136</string>
+   <key>NSExtension</key><dict>
+     <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
+   </dict>
+diff --git a/Config/Info.plist b/Config/Info.plist
+index fdb034d..ac8029e 100644
+--- a/Config/Info.plist
++++ b/Config/Info.plist
+@@ -17,7 +17,7 @@
+     <key>CFBundleURLName</key><string>$(PRODUCT_BUNDLE_IDENTIFIER).reply</string>
+     <key>CFBundleURLSchemes</key><array><string>skyphone-rocket-trial</string></array>
+   </dict></array>
+-  <key>CFBundleVersion</key><string>135</string>
++  <key>CFBundleVersion</key><string>136</string>
+   <key>SkyPhoneReviewCode</key><string>$(SKYPHONE_REVIEW_CODE)</string>
+   <key>UIBackgroundModes</key><array><string>audio</string><string>processing</string><string>screen-capture</string></array>
+   <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).probe.*</string></array>
+diff --git a/Examples/CellUseDemo/GlideReconnect.swift b/Examples/CellUseDemo/GlideReconnect.swift
+index 40a2d89..5aaa5aa 100644
+--- a/Examples/CellUseDemo/GlideReconnect.swift
++++ b/Examples/CellUseDemo/GlideReconnect.swift
+@@ -209,6 +209,15 @@ enum PreparationStep: UInt8 {
+         let probe = phoneNetworkProbe()
+         defer { probe.stop() }
+         let id = selected.id.rawValue
++        // Take an underlying-interface snapshot only for an existing reflected
++        // route. It informs retry preference, never identity or reachability.
++        let startupPath: CellularStartup.Path
++        if routeMode == .skyPhone && localConnection.usingExistingRoute {
++            startupPath = await CellularStartup.Path.sample()
++            try Task.checkCancellation()
++        } else {
++            startupPath = .unknown
++        }
+         let initialVerification = await verification(for: id)
+         // A verified route recovery replaces the browser and clears its old results.
+         // A fast result from that new browser must still be consumed on poll one.
+@@ -361,9 +370,14 @@ enum PreparationStep: UInt8 {
+                 browserRetryAt = nil
+                 browserRetryUsed = true
+                 verifySnapshot = discoverySnapshots
+-                // After two transient failures give direct discovery its final
+-                // bounded attempt. Never rotate paths after identity rejection.
+-                try await restartPhoneDiscovery(mode: routeMode == .skyPhone ? .direct : nil)
++                // On cellular, a verified reflector can be the only local
++                // route. Preserve it for the last bounded retry rather than
++                // inevitably selecting a LAN endpoint that may not exist.
++                // The new browser must authenticate again; rejection still stops.
++                let keepReflector = startupPath == .cellular && localConnection.usingExistingRoute &&
++                    localConnection.status == .connected
++                try await restartPhoneDiscovery(mode: routeMode == .skyPhone
++                    ? (keepReflector ? .skyPhone : .direct) : nil)
+                 continue
+             }
+             if !requested, !backgrounded, !verifying, canStart, discoveryActive,
+diff --git a/Examples/CellUseDemo/ProbeModel.swift b/Examples/CellUseDemo/ProbeModel.swift
+index 8a621d1..3b9a4f9 100644
+--- a/Examples/CellUseDemo/ProbeModel.swift
++++ b/Examples/CellUseDemo/ProbeModel.swift
+@@ -469,6 +469,12 @@ final class ProbeModel {
+         // isolates this attempt from late cleanup while reusing the same vault.
+         guard let observer else { return }
+         let next = mode ?? routeMode
++        let previous = await observer.snapshot()
++        try Task.checkCancellation()
++        guard canStart, !backgrounded, !discoveryStoppedByUser, observer === routeDiagnostics else { return }
++        SupportTrace.log(.link, "重新发现本机服务", .info,
++            [.attempt: previous.verificationAttempts, .reused: next == routeMode ? 1 : 0],
++            tags: [previous.mode, next, previous.checkpoint])
+         let discoveryID = await observer.replaceDiscovery(mode: next, continuing: waitingForPhone)
+         // Keep the idle client in sync even if Stop arrived during the actor hop.
+         guard observer === routeDiagnostics else { return }
+diff --git a/Examples/CellUseDemo/SupportContext.swift b/Examples/CellUseDemo/SupportContext.swift
+index 6da41b3..df2ad33 100644
+--- a/Examples/CellUseDemo/SupportContext.swift
++++ b/Examples/CellUseDemo/SupportContext.swift
+@@ -27,6 +27,7 @@ extension PairingAttempt.Phase: TraceLabel {}
+ extension PairingAttempt.CancellationSource: TraceLabel {}
+ extension PhoneCheck: TraceLabel {}
+ extension RouteDiagnostics.Checkpoint: TraceLabel {}
++extension ConnectionRoute.Mode: TraceLabel {}
+ extension PhoneSetup.Stage: TraceLabel {}
+ extension DiscoveryIssue: TraceLabel {}
+ extension GlideReconnectError: TraceLabel {}
+diff --git a/Scripts/test-reconnect.sh b/Scripts/test-reconnect.sh
+index 9c73854..fe16bd7 100644
+--- a/Scripts/test-reconnect.sh
++++ b/Scripts/test-reconnect.sh
+@@ -54,6 +54,14 @@ import Foundation
+     armed = false
+     clearedRequests += 1
+ }
++// The actual interface monitor is OS-specific; supply a deterministic
++// snapshot while exercising the production reconnect coordinator.
++@MainActor enum CellularStartup {
++    enum Path { case wifi, cellular, offline, unknown
++        @MainActor static func sample() async -> Self { CellularStartup.path }
++    }
++    static var path = Path.wifi
++}
+ @MainActor final class MockDefaults {
+     static let shared = MockDefaults()
+     var values = [String:Any]()
+@@ -544,6 +552,40 @@ enum DeviceHubError { case developerImageUnavailable, developerImageIncompatible
+             precondition(phone.connects == (["new","saved","lateSuccess"].contains(mode) ? 1 : 0))
+             precondition(start.duration(to:ContinuousClock.now) <= .seconds(10))
+         }
++        // Two temporary failures on a verified reflector must not force a
++        // cellular-only phone into the direct route (no usable LAN address).
++        // The final retry still needs a fresh positive verification.
++        for outcome in ["success", "failed", "rejected"] {
++            CellularStartup.path = .cellular
++            let phone = ProbeModel()
++            phone.discoveryActive = true
++            phone.localConnection.usingExistingRoute = true
++            phone.devices[0].reachability = .unavailable
++            let start = ContinuousClock.now
++            ContinuousClock.tick = {
++                let t = Int(start.duration(to: ContinuousClock.now).components.seconds)
++                if t <= 2 {
++                    phone.verificationResult = (t, "transport")
++                } else if t == 3 {
++                    phone.verificationResult = (t, "timeout")
++                } else if phone.restarts == 2 {
++                    precondition(phone.routeMode == .skyPhone, "cellular retry discarded verified reflector")
++                    phone.devices[0].reachability = .reachable
++                    phone.verificationResult = (t, outcome == "success" ? "succeeded" : outcome)
++                }
++            }
++            do {
++                try await phone.waitForPhone(target)
++                precondition(outcome == "success" && phone.readyToStream)
++            } catch DiscoveryIssue.verificationRejected { precondition(outcome == "rejected") }
++              catch DiscoveryIssue.verificationFailed { precondition(outcome == "failed") }
++            ContinuousClock.tick = nil
++            precondition(phone.restarts == 2 && phone.routeMode == .skyPhone)
++            precondition(phone.connects == (outcome == "success" ? 1 : 0))
++            precondition(phone.localConnection.renewals == 0 && phone.localConnection.calls == 0)
++            precondition(start.duration(to: ContinuousClock.now) <= .seconds(10))
++        }
++        CellularStartup.path = .wifi
+         // A first-frame failure must get a fresh positive verification even
+         // if the browser publishes a reachable snapshot immediately.
+         for mode in ["verified","stale","rejected"] {
+diff --git a/Templates/EmbeddedTunnel/Info.plist b/Templates/EmbeddedTunnel/Info.plist
+index c911375..429208c 100644
+--- a/Templates/EmbeddedTunnel/Info.plist
++++ b/Templates/EmbeddedTunnel/Info.plist
+@@ -9,7 +9,7 @@
+   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+   <key>CFBundleDisplayName</key><string>Skydive 本机连接</string>
+   <key>CFBundleShortVersionString</key><string>0.30.0</string>
+-  <key>CFBundleVersion</key><string>135</string>
++  <key>CFBundleVersion</key><string>136</string>
+   <key>NSExtension</key><dict>
+     <key>NSExtensionPointIdentifier</key><string>com.apple.networkextension.packet-tunnel</string>
+     <key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).PacketTunnelProvider</string>
+diff --git a/Tools/DeviceTrust/enroll.py b/Tools/DeviceTrust/enroll.py
+index a6f4ccc..f99e97a 100644
+--- a/Tools/DeviceTrust/enroll.py
++++ b/Tools/DeviceTrust/enroll.py
+@@ -20,7 +20,7 @@ from pymobiledevice3.usbmux import list_devices
+ 
+ DIRECTORY = "/Library/Application Support/SkydiveSetup-v1/"
+ REQUEST = DIRECTORY + "request.json"
+-BUILD = "135"
++BUILD = "136"
+ 
+ class Halt(Exception):
+     pass
