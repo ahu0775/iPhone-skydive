@@ -55,3 +55,71 @@ workflows:
           zip -0 "../Skydive-${build}-unsigned.zip" BUILD-INFO.txt SHA256SUMS "$personal" "$embedded"
     artifacts:
       - Skydive-*-unsigned.zip
+
+
+  skydive-cellular-136:
+    name: Skydive Cellular 136 Personal
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: "27.2"
+      vars:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_ANALYTICS: "1"
+    scripts:
+      - name: Build and verify Personal test IPA
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          echo '4dcd353cff4302fbf75add19c43cdadff15ebd1ed9c32e3b38064325a1978a58  cellular-136.txt' | shasum -a 256 -c -
+          git apply --check cellular-136.txt
+          git apply cellular-136.txt
+          git diff --check
+          build=$(plutil -extract CFBundleVersion raw Config/Info.plist)
+          [[ "$build" == 136 ]]
+          for file in Config/Activity.plist Templates/EmbeddedTunnel/Info.plist; do
+            [[ "$(plutil -extract CFBundleVersion raw "$file")" == "$build" ]]
+          done
+          xcodebuild -version
+          command -v xcodegen >/dev/null || brew install xcodegen
+          command -v rg >/dev/null || brew install ripgrep
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v rustup >/dev/null; then
+            brew list rustup >/dev/null 2>&1 || brew install rustup
+            export PATH="$(brew --prefix rustup)/bin:$PATH"
+          fi
+          python3 Scripts/check-shadowrocket.py
+          python3 Scripts/test-support.py
+          python3 Scripts/test-bootstrap.py
+          (
+            export MACOSX_DEPLOYMENT_TARGET=15.0
+            bash Scripts/test-session-options.sh
+            bash Scripts/test-support-log.sh
+            bash Scripts/test-ddi-prefetch.sh
+          )
+          git apply -R --include=Examples/CellUseDemo/GlideReconnect.swift cellular-136.txt
+          set +e
+          bash Scripts/test-reconnect.sh > /tmp/cellular-regression-before.log 2>&1
+          status=$?
+          set -e
+          cat /tmp/cellular-regression-before.log
+          git apply --include=Examples/CellUseDemo/GlideReconnect.swift cellular-136.txt
+          test "$status" -ne 0
+          grep -F 'cellular retry discarded verified reflector' /tmp/cellular-regression-before.log
+          bash Scripts/test-route-compatibility.sh
+          bash Scripts/build-macos.sh personal
+          git rev-parse HEAD > .build/BUILD-INFO.txt
+          shasum -a 256 cellular-136.txt >> .build/BUILD-INFO.txt
+          xcodebuild -version >> .build/BUILD-INFO.txt
+          xcrun --sdk iphoneos --show-sdk-version >> .build/BUILD-INFO.txt
+          xcrun swiftc --version >> .build/BUILD-INFO.txt
+          cd .build
+          personal="Skydive-zh-Hans-${build}-Personal-unsigned.ipa"
+          mv cell-use-demo-unsigned.ipa "$personal"
+          unzip -tq "$personal"
+          shasum -a 256 "$personal" > SHA256SUMS
+          cat BUILD-INFO.txt SHA256SUMS
+          zip -0 "../Skydive-${build}-unsigned.zip" BUILD-INFO.txt SHA256SUMS "$personal"
+    artifacts:
+      - Skydive-*-unsigned.zip
